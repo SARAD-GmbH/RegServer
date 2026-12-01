@@ -284,7 +284,7 @@ class Main:
         else:
             try:
                 response = self.system.ask(
-                    self.registrar_actor, KillMsg(), timeout=timedelta(seconds=10)
+                    self.registrar_actor, KillMsg(), timeout=timedelta(seconds=15)
                 )
             except ConnectionResetError:
                 response = None

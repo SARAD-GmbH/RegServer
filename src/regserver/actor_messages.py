@@ -37,17 +37,36 @@ class Status(Enum):
     NOT_SUPPORTED = 16
     MQTT_ERROR = 17
     BUSY_TIMEOUT = 18
+    UNKNOWN_PORT = 19
     OK_UPDATED = 20
     SUBSCRIBE = 34
     UNSUBSCRIBE = 35
-    UNKNOWN_PORT = 40
-    NOT_ALLOWED = 93
+    DM_INVALID = 41
+    DM_NOCMD = 42
+    DM_ERROR = 43
+    DM_DEND = 44
+    DACM_ERROR = 51
+    DACM_BUSY = 52
+    DACM_WAITFORNEXTCYCLE = 60
+    DACM_FINISHED = 61
+    DACM_TRANSFERNOTSTARTED = 62
+    DACM_MOREDATANOTACCEPTED = 63
+    DACM_INVALIDCYCLEINDEX = 64
+    DACM_NOMOREDATA = 65
+    DACM_INVALIDSOFTWARE = 67
+    DACM_TRANSFERPACKAGELOST = 68
+    DACM_NOTALLOWED = 69
+    RS_NOMOREDATA = 71
+    RS_NOTALLOWED = 72
+    RS_INVALIDREPLY = 73
+    RS_INVALIDSOFTWARE = 82
     SET_RTC_PENDING = 94
     RESERVE_PENDING = 95
     FREE_PENDING = 96
     INDEX_ERROR = 97
     ERROR = 98
     CRITICAL = 99
+    TIMEOUT = 240
 
     def __str__(self):
         longform = {
@@ -62,17 +81,57 @@ class Status(Enum):
             16: "This operation is not supported by the system.",
             17: "Monitoring mode failed. MQTT failure.",
             18: "The operation timed out. The instrument was to busy with other requests.",
+            19: "Port does not exist.",
             20: "OK, updated",
             34: "Error when subscribing to an MQTT topic",
             35: "Error when unsubscribing from an MQTT topic",
-            40: "Port does not exist.",
-            93: "Access to instrument not allowed. Higher access level required.",
+            41: "Reply INVALID from DOSEman family",
+            42: "Reply NO_CMD from DOSEman family",
+            43: "Reply ERROR from DOSEman family",
+            44: "Reply DENIED from DOSEman family",
+            51: "Reply ERROR from DACM",
+            52: "Reply BUSY from DACM",
+            60: "Reply WaitForNextCylce from DACM",
+            61: "Reply Finished from DACM",
+            62: "Reply TransferNotStarted from DACM",
+            63: "Reply MoreDataNotAccepted from DACM",
+            64: "Reply InvalidCycleIndex from DACM",
+            65: "Reply NoMoreData from DACM",
+            67: "Reply InvalidSoftwareRevision from DACM",
+            68: "Reply TransferPacketLost from DACM",
+            69: "Access to instrument not allowed. Higher access level required.",
+            71: "Reply NoMoreData from Radon Scout family",
+            72: "Operation not allowed for this type of Radon Scout family",
+            73: "Invalid reply from Radon Scout family",
+            82: "Reply InvalidSoftware from Radon Scout family",
             94: "Set RTC pending",
             95: "Reserve pending",
             96: "Free pending",
             97: "Index error",
             98: "Unknown error",
             99: "Critical error. Stop and shutdown system.",
+            240: "Reply Timeout from DACM",
+        }
+        return longform[self.value]
+
+
+@unique
+class AccessLevel(Enum):
+    """Access levels defined for DACM-32 devices."""
+
+    NONE = 0
+    USER = 1
+    ADMINISTRATOR = 2
+    SUPERVISOR = 3
+    MANUFACTURER = 4
+
+    def __str__(self):
+        longform = {
+            0: "None",
+            1: "User",
+            2: "Administrator",
+            3: "Supervisor",
+            4: "Manufacturer",
         }
         return longform[self.value]
 
@@ -798,6 +857,7 @@ class RecentValueMsg:
 
     Args:
         status (Status): Error status
+        access_level (AccesLevel): Required access level in the case of status=Status.NOT_ALLOWED
         instr_id (str): Instrument id
         component_name (str): Name of the DACM component
         sensor_name (str): Name of the sensor within the DACM component (derived from Result Index)
@@ -815,6 +875,7 @@ class RecentValueMsg:
     """
 
     status: Status
+    access_level: AccessLevel = AccessLevel.NONE
     instr_id: str = ""
     component_name: str = ""
     sensor_name: str = ""
@@ -958,12 +1019,14 @@ class StartMonitoringAckMsg:
         status (Status): Status of the success of the operation
         offset (timedelta): Time difference between start time and now.
         client (str): Requesting MQTT client
+        access_level (AccesLevel): Required access level in the case of status=Status.NOT_ALLOWED
     """
 
     instr_id: str
     status: Status
     offset: timedelta
     client: str = ""
+    access_level: AccessLevel = AccessLevel.NONE
 
 
 @dataclass
@@ -987,11 +1050,13 @@ class StopMonitoringAckMsg:
         instr_id (str): ID of the instrument
         status (Status): Status of the success of the operation
         client (str): Requesting MQTT client
+        access_level (AccesLevel): Required access level in the case of status=Status.NOT_ALLOWED
     """
 
     instr_id: str
     status: Status
     client: str = ""
+    access_level: AccessLevel = AccessLevel.NONE
 
 
 @dataclass
@@ -1018,6 +1083,7 @@ class SetRtcAckMsg:
                             -13 = unknown, use PC time
         wait (int): Waiting time in seconds before the setup will take effect
         client (str): Requesting MQTT client
+        access_level (AccesLevel): Required access level in the case of status=Status.NOT_ALLOWED
 
     """
 
@@ -1026,6 +1092,7 @@ class SetRtcAckMsg:
     utc_offset: float = -13
     wait: int = 0
     client: str = ""
+    access_level: AccessLevel = AccessLevel.NONE
 
 
 @dataclass

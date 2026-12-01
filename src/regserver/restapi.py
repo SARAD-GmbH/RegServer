@@ -890,20 +890,21 @@ def create_api_app(actor_system, registrar):
                 if short_id(device_id) == instr_id:
                     with actor_system.private() as rtc_sys:
                         try:
-                            reply = rtc_sys.ask(
+                            reply: SetRtcAckMsg = rtc_sys.ask(
                                 registrar,
                                 SetRtcMsg(instr_id=instr_id),
                                 timeout=timedelta(seconds=60),
                             )
+                            reply_is_corrupted = check_msg(reply, SetRtcAckMsg)
                         except ConnectionResetError as exception:
-                            logger.debug(exception)
-                            reply = None
-                    reply_is_corrupted = check_msg(reply, SetRtcAckMsg)
+                            logger.error(exception)
+                            reply_is_corrupted = True
                     if reply_is_corrupted:
-                        return reply_is_corrupted
+                        return {"Error code": Status.ERROR, "Error": str(Status.ERROR)}
                     return {
                         "Error code": reply.status.value,
                         "Error": str(reply.status),
+                        "Access level": reply.access_level.value,
                         "UTC offset": reply.utc_offset,
                         "Wait": reply.wait,
                     }
@@ -1133,35 +1134,28 @@ def create_api_app(actor_system, registrar):
                         "Notification": "Registration Server going down for restart.",
                         "Requester": "Emergency shutdown",
                     }
-            if value_return is not None:
-                reply_is_corrupted = check_msg(value_return, RecentValueMsg)
-                if reply_is_corrupted:
-                    logger.error("Didn't receive RecentValueMsg from %s", device_id)
-                    return reply_is_corrupted
-                logger.debug(
-                    "Reply %s for %s in thread %s",
-                    value_return,
-                    device_id,
-                    current_thread().ident,
-                )
-            else:
+            if value_return is None:
                 logger.error(
                     "Reply %s for %s in thread %s",
                     value_return,
                     device_id,
                     current_thread().ident,
                 )
-                status = Status.CRITICAL
-                reply_is_corrupted = {"Error code": status.value, "Error": str(status)}
+                return {
+                    "Error code": Status.TIMEOUT.value,
+                    "Error": str(Status.TIMEOUT),
+                }
+            reply_is_corrupted = check_msg(value_return, RecentValueMsg)
+            if reply_is_corrupted:
+                logger.error("Didn't receive RecentValueMsg from %s", device_id)
                 return reply_is_corrupted
-            if value_return.status in [
-                Status.INDEX_ERROR,
-                Status.OCCUPIED,
-                Status.BUSY_TIMEOUT,
-                Status.NOT_FOUND,
-                Status.IS_NOT_FOUND,
-                Status.SET_RTC_PENDING,
-            ]:
+            logger.debug(
+                "Reply %s for %s in thread %s",
+                value_return,
+                device_id,
+                current_thread().ident,
+            )
+            if value_return.status not in [Status.OK]:
                 if value_return.status == Status.OCCUPIED:
                     notification = "The instrument is occupied by somebody else."
                 elif value_return.status == Status.INDEX_ERROR:
@@ -1171,13 +1165,31 @@ def create_api_app(actor_system, registrar):
                 elif value_return.status == Status.IS_NOT_FOUND:
                     notification = "The instrument server hosting the instrument cannot be reached."
                 elif value_return.status == Status.SET_RTC_PENDING:
-                    notification = "We have to wait until the clock is set. This can take up to 59 s."
+                    notification = (
+                        "We have to wait until the clock is set."
+                        + "This can take up to 59 s."
+                    )
+                elif value_return.status in [
+                    Status.RS_NOMOREDATA,
+                    Status.DACM_NOMOREDATA,
+                ]:
+                    notification = (
+                        "This usually means that the combination of "
+                        + "Component, Sensor, and Measurand is invalid."
+                    )
                 else:
                     notification = ""
+                if notification:
+                    return {
+                        "Error code": value_return.status.value,
+                        "Error": str(value_return.status),
+                        "Notification": notification,
+                        "Access level": value_return.access_level.value,
+                    }
                 return {
                     "Error code": value_return.status.value,
                     "Error": str(value_return.status),
-                    "Notification": notification,
+                    "Access level": value_return.access_level.value,
                 }
             if value_return.gps is None:
                 gps_dict = None

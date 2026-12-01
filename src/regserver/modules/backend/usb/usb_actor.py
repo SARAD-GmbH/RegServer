@@ -17,8 +17,8 @@ from threading import Lock, Thread
 from time import sleep
 from typing import override
 
-from regserver.actor_messages import (ControlFunctionalityMsg, Frontend,
-                                      MqttPublishMsg, RecentValueMsg,
+from regserver.actor_messages import (AccessLevel, ControlFunctionalityMsg,
+                                      Frontend, MqttPublishMsg, RecentValueMsg,
                                       ReserveDeviceMsg, RxBinaryMsg,
                                       SetDeviceStatusMsg, SetRtcAckMsg, Status)
 from regserver.config import (config, frontend_config, local_backend_config,
@@ -31,7 +31,7 @@ from sarad.global_helpers import encode_instr_id  # type: ignore
 from sarad.global_helpers import get_sarad_type
 from sarad.instrument import Gps  # type: ignore
 from sarad.mapping import id_family_mapping  # type: ignore
-from sarad.sari import SaradInst  # type: ignore
+from sarad.sari import AckMsg, SaradInst  # type: ignore
 from serial import SerialException  # type: ignore
 
 
@@ -461,21 +461,23 @@ class UsbActor(DeviceBaseActor):
             rtc_set_seconds = self.instrument.features.get("rtc_set_seconds", False)
         else:
             rtc_set_seconds = True
-        status = Status.OK
         if rtc_set_seconds:
             wait = 0
-            if not self._set_rtc():
-                status = Status.ERROR
+            success: AckMsg = self._set_rtc()
         else:
             self._set_rtc_pending = True
             wait = 60 - datetime.now().time().second
             self.wakeupAfter(timedelta(seconds=wait), "set_rtc")
+            success = AckMsg(
+                status=Status.OK
+            )  # Actually we don't know the status in this case!
         logger.debug("Wait %d seconds before setting the RTC of %s", wait, self.my_id)
         utc_offset = self.instrument.utc_offset
         self._handle_set_rtc_reply_from_is(
             answer=SetRtcAckMsg(
                 instr_id=self.instr_id,
-                status=status,
+                status=success.status,
+                access_level=success.access_level,
                 utc_offset=utc_offset,
                 wait=wait,
             ),
@@ -485,18 +487,26 @@ class UsbActor(DeviceBaseActor):
         if local_backend_config["SET_RTC"]:
             self.wakeupAfter(timedelta(days=7), "request_set_rtc_at_is")
 
-    def _set_rtc(self) -> bool:
-        success: bool = self.instrument.set_real_time_clock(
+    def _set_rtc(self) -> AckMsg:
+        success: AckMsg = self.instrument.set_real_time_clock(
             local_backend_config["UTC_OFFSET"]
         )
-        if not success:
-            logger.warning("Error in set RTC on %s. I will try it again.", self.my_id)
+        if success.status.value == Status.DACM_NOTALLOWED.value:
+            success.status = Status.DACM_NOTALLOWED
+        elif success.status.value != Status.OK.value:
+            logger.warning(
+                "Error %s in set RTC on %s. I will try it again.",
+                success.status,
+                self.my_id,
+            )
             sleep(0.5)
             success = self.instrument.set_real_time_clock(
                 local_backend_config["UTC_OFFSET"]
             )
-            if not success:
-                logger.error("Permanent error in set RTC on %s", self.my_id)
+            if success.status.value != Status.OK.value:
+                logger.error(
+                    "Permanent error %s in set RTC on %s", success.status, self.my_id
+                )
         self.instrument.release_instrument()
         self._set_rtc_pending = False
         return success
@@ -635,15 +645,21 @@ class UsbActor(DeviceBaseActor):
             self.instrument.set_real_time_clock(local_backend_config["UTC_OFFSET"])
             cycle = monitoring_conf.get("cycle", 0)
             if cycle:
-                success = False
                 try:
-                    success = self.instrument.start_cycle(cycle)
-                    logger.info(
-                        "Device %s started with cycle %d",
-                        self.instrument.device_id,
-                        cycle,
-                    )
-                    sleep(3)  # DACM needs some time to wakeup from standby
+                    success: AckMsg = self.instrument.start_cycle(cycle)
+                    if AckMsg.status.value == Status.OK.value:
+                        logger.info(
+                            "Device %s started with cycle %d",
+                            self.instrument.device_id,
+                            cycle,
+                        )
+                        sleep(3)  # DACM needs some time to wakeup from standby
+                    else:
+                        logger.warning(
+                            "Start of %s failed with %s",
+                            self.instrument.device_id,
+                            success.status,
+                        )
                 except Exception as exception:  # pylint: disable=broad-except
                     logger.error(
                         "Failed to start cycle on %s. Exception: %s",
@@ -652,8 +668,6 @@ class UsbActor(DeviceBaseActor):
                     )
                 finally:
                     self.instrument.release_instrument()
-                if not success:
-                    logger.error("Start/Stop not supported by %s", self.my_id)
             else:
                 logger.error("Error in config.toml. Cycle not configured.")
                 self.mon_state.monitoring_active = False
@@ -940,50 +954,57 @@ class UsbActor(DeviceBaseActor):
             measurand,
             reply,
         )
-        if reply:
-            try:
-                timestamp = reply["datetime"].timestamp()
-            except OSError:
-                logger.error(
-                    "%s delivered %s as datetime. Cannot convert to timestamp.",
-                    self.my_id,
-                    reply["datetime"],
-                )
-                timestamp = 0
-            if not reply["gps"].valid:
-                if config["LATITUDE"] or config["LONGITUDE"]:
-                    gps = Gps(
-                        valid=True,
-                        timestamp=timestamp,
-                        latitude=config["LATITUDE"],
-                        longitude=config["LONGITUDE"],
-                        altitude=config["ALTITUDE"],
-                        deviation=0,
+        try:
+            if reply["status"].value == Status.OK.value:
+                try:
+                    timestamp = reply["datetime"].timestamp()
+                except OSError:
+                    logger.error(
+                        "%s delivered %s as datetime. Cannot convert to timestamp.",
+                        self.my_id,
+                        reply["datetime"],
                     )
-                    self.instrument.geopos = gps
+                    timestamp = 0
+                if not reply["gps"].valid:
+                    if config["LATITUDE"] or config["LONGITUDE"]:
+                        gps = Gps(
+                            valid=True,
+                            timestamp=timestamp,
+                            latitude=config["LATITUDE"],
+                            longitude=config["LONGITUDE"],
+                            altitude=config["ALTITUDE"],
+                            deviation=0,
+                        )
+                        self.instrument.geopos = gps
+                    else:
+                        gps = Gps(valid=False)
                 else:
-                    gps = Gps(valid=False)
-            else:
-                gps = reply["gps"]
+                    gps = reply["gps"]
+                return RecentValueMsg(
+                    status=Status.OK,
+                    instr_id=self.instr_id,
+                    component_name=reply["component_name"],
+                    sensor_name=reply["sensor_name"],
+                    measurand_name=reply["measurand_name"],
+                    measurand=reply["measurand"],
+                    operator=reply["measurand_operator"],
+                    value=reply["value"],
+                    unit=reply["measurand_unit"],
+                    timestamp=timestamp,
+                    utc_offset=self.instrument.utc_offset,
+                    sample_interval=reply["sample_interval"].total_seconds(),
+                    gps=gps,
+                )
             return RecentValueMsg(
-                status=Status.OK,
+                status=Status(reply["status"].value),
+                access_level=reply.get("access_level", AccessLevel.NONE),
                 instr_id=self.instr_id,
-                component_name=reply["component_name"],
-                sensor_name=reply["sensor_name"],
-                measurand_name=reply["measurand_name"],
-                measurand=reply["measurand"],
-                operator=reply["measurand_operator"],
-                value=reply["value"],
-                unit=reply["measurand_unit"],
-                timestamp=timestamp,
-                utc_offset=self.instrument.utc_offset,
-                sample_interval=reply["sample_interval"].total_seconds(),
-                gps=gps,
             )
-        return RecentValueMsg(
-            status=Status.CRITICAL,
-            instr_id=self.instr_id,
-        )
+        except KeyError:
+            return RecentValueMsg(
+                status=Status.ERROR,
+                instr_id=self.instr_id,
+            )
 
     @override
     def receiveMsg_ChildActorExited(self, msg, sender):
