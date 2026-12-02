@@ -138,36 +138,33 @@ class RedirectorActor(BaseActor):
 
     def _cmd_handler(self):
         """Handle a binary SARAD command received via the socket."""
-        for _i in range(0, 5):
-            try:
-                data = self.conn.recv(1024)
-                break
-            except (ConnectionResetError, BrokenPipeError):
-                logger.error("Connection reset by SARAD application software.")
-                data = None
-                sleep(0.1)
-            except (OSError, ValueError) as exception:
-                logger.error("%s in _sendall function", exception)
-        if data is None:
+        try:
+            data = self.conn.recv(1024)
+            if data == b"":
+                logger.debug("The application closed the socket.")
+                self.on_kill = True
+                self.wakeupAfter(
+                    timedelta(seconds=0.1),
+                    payload="kill",
+                )
+            else:
+                logger.debug(
+                    "Redirect %s from app, socket %s to device actor %s",
+                    data,
+                    self._socket_info,
+                    self.parent.parent_id,
+                )
+                self.send(self.parent.parent_address, TxBinaryMsg(data))
+        except (ConnectionResetError, BrokenPipeError):
+            logger.error("Connection reset by SARAD application software.")
             logger.critical("Application software seems to be dead.")
+            self.on_kill = True
             self.wakeupAfter(
                 timedelta(seconds=0.1),
                 payload="kill",
             )
-        elif data == b"":
-            logger.debug("The application closed the socket.")
-            self.wakeupAfter(
-                timedelta(seconds=0.1),
-                payload="kill",
-            )
-        else:
-            logger.debug(
-                "Redirect %s from app, socket %s to device actor %s",
-                data,
-                self._socket_info,
-                self.parent.parent_id,
-            )
-            self.send(self.parent.parent_address, TxBinaryMsg(data))
+        except (OSError, ValueError) as exception:
+            logger.error("%s in _sendall function", exception)
 
     def receiveMsg_RxBinaryMsg(self, msg, sender):
         # pylint: disable=invalid-name
