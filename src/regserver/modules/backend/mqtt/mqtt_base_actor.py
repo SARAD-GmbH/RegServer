@@ -23,6 +23,7 @@ from regserver.config import (FRMT, PING_FILE_NAME, backend_config,
                               frontend_config, mqtt_config,
                               mqtt_frontend_config)
 from regserver.logger import logger
+from regserver.power import is_suspended, shutdown_suppressed
 from regserver.shutdown import is_flag_set, system_shutdown, write_ping_file
 
 
@@ -143,6 +144,13 @@ class MqttBaseActor(BaseActor):
                 self.next_method()
                 self.next_method = None
         if msg.payload == "watchdog" and is_flag_set()[0]:
+            if shutdown_suppressed():
+                logger.debug(
+                    "%s: MQTT watchdog inactive during suspend/resume grace period",
+                    self.my_id,
+                )
+                self.wakeupAfter(timedelta(seconds=50), payload="watchdog")
+                return
             if mqtt_frontend_config["REBOOT_AFTER"]:
                 if (datetime.now() - self.last_pingresp) > (
                     timedelta(minutes=mqtt_frontend_config["REBOOT_AFTER"])
@@ -167,6 +175,12 @@ class MqttBaseActor(BaseActor):
         """
         retry_interval = mqtt_config["RETRY_INTERVAL"]
         while is_flag_set()[0]:
+            if is_suspended():
+                logger.debug(
+                    "%s: MQTT connection attempts paused during suspend", self.my_id
+                )
+                time.sleep(retry_interval)
+                continue
             mqtt_broker = mqtt_config["MQTT_BROKER"]
             port = mqtt_config["PORT"]
             try:

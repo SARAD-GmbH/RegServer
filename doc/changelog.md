@@ -3,7 +3,8 @@ Date: Mon, 7 October 2026 08:00:00 +0200
 
 ## Fixed bugs
 - Modern Suspend (S0 Low Power Idle) should now be handled by in-place recovery
-  (resume detection, grace period, USB/mDNS rescan).
+  (suspend detection, watchdog suppression, resume detection, grace period,
+  USB/mDNS rescan).
 - Cleaner shutdown handling.
 - Fix startup circle on some computers.
 - Fix stopped service after installation.

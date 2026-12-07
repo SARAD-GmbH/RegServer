@@ -23,6 +23,7 @@ from regserver.config import config, local_backend_config, rs485_backend_config
 from regserver.helpers import get_is_id
 from regserver.logger import logger
 from regserver.modules.backend.usb.com_actor import ComActor
+from regserver.power import is_suspended
 from regserver.shutdown import is_flag_set
 from regserver.version import VERSION
 from sarad.sari import Route  # type: ignore
@@ -233,6 +234,9 @@ class ClusterActor(BaseActor):
 
     def _rescan(self):
         """Look for new resp. gone serial devices."""
+        if is_suspended():
+            logger.debug("Skipping serial rescan during suspend")
+            return
         current_ports = self.active_ports()
         old_ports = self._old_ports(self.child_actors)
         new_ports = current_ports.difference(old_ports)
@@ -259,6 +263,9 @@ class ClusterActor(BaseActor):
 
     def _update(self):
         """Trigger all Child Actors to update their instruments."""
+        if is_suspended():
+            logger.debug("Skipping serial update during suspend")
+            return
         for child_id, child_actor in self.child_actors.items():
             route = self._route(child_id)
             child_address = child_actor["actor_address"]

@@ -44,6 +44,7 @@ from regserver.modules.backend.mqtt.mqtt_client_actor import MqttClientActor
 from regserver.modules.backend.usb.cluster_actor import ClusterActor
 from regserver.modules.frontend.mdns.mdns_scheduler import MdnsSchedulerActor
 from regserver.modules.frontend.mqtt.mqtt_scheduler import MqttSchedulerActor
+from regserver.power import shutdown_suppressed
 from regserver.shutdown import is_flag_set, system_shutdown
 
 if os.name == "posix":
@@ -141,6 +142,19 @@ class Registrar(BaseActor):
         """Handler for WakeupMessage to send the KeepAliveMsg to all children."""
         logger.debug("%s for %s from %s", msg, self.my_id, sender)
         CHECK = actor_config["CHECK"]
+        keepalive_interval = max(1.0, float(actor_config["KEEPALIVE_INTERVAL"]))
+        if shutdown_suppressed() and not self.on_kill:
+            # While the system is suspended or just resumed the actor system
+            # must not be judged. Keep the timer alive but send no keep-alive
+            # messages and do not escalate missing replies.
+            logger.debug(
+                "Watchdog (%s) suspended during suspend/resume grace period",
+                msg.payload,
+            )
+            self.wakeupAfter(
+                timedelta(seconds=keepalive_interval), payload="keep alive"
+            )
+            return
         if msg.payload == "keep alive" and not self.on_kill:
             logger.debug("Watchdog: start health check")
             if CHECK:
@@ -556,20 +570,25 @@ class Registrar(BaseActor):
 
     def receiveMsg_ResumeMsg(self, msg, sender):
         # pylint: disable=invalid-name
-        """Forward resume notification to child actors that need reinitialization."""
+        """Forward resume notification to the actors that need reinitialization.
+
+        Only the host actors (local cluster, remote hosts, IS1 and MQTT) and the
+        scheduler actors receive the message. Individual mDNS advertiser actors
+        are not notified directly; the mDNS scheduler recreates them to avoid
+        duplicate registrations during wake-up.
+        """
         logger.info("%s for %s from %s", msg, self.my_id, sender)
         for actor_id, actor_info in self.actor_dict.items():
-            if actor_info.get("actor_type") not in (
-                ActorType.HOST,
-                ActorType.ADVERTISER,
+            if (
+                actor_info.get("actor_type") == ActorType.HOST
+                or actor_id in ("mdns_scheduler", "mqtt_scheduler")
             ):
-                continue
-            try:
-                self.send(actor_info["address"], msg)
-            except Exception as exception:  # pylint: disable=broad-except
-                logger.warning(
-                    "Could not forward ResumeMsg to %s: %s", actor_id, exception
-                )
+                try:
+                    self.send(actor_info["address"], msg)
+                except Exception as exception:  # pylint: disable=broad-except
+                    logger.warning(
+                        "Could not forward ResumeMsg to %s: %s", actor_id, exception
+                    )
 
     def receiveMsg_ShutdownMsg(self, msg, sender):
         # pylint: disable=invalid-name
@@ -696,6 +715,11 @@ class Registrar(BaseActor):
 
     def _check_integrity(self) -> bool:
         """Check integrity between self.actor_dict and self.device_statuses"""
+        if shutdown_suppressed():
+            logger.warning(
+                "Skipping integrity check during suspend/resume grace period"
+            )
+            return True
         for actor_id in self.actor_dict:
             if self.actor_dict[actor_id]["actor_type"] in (
                 ActorType.DEVICE,
@@ -724,6 +748,12 @@ class Registrar(BaseActor):
 
     def _check_persistency(self, actor_id) -> bool:
         """Make sure that all Actors that shall run all the time stay alive."""
+        if shutdown_suppressed():
+            logger.warning(
+                "Skipping persistency check for %s during suspend/resume grace period",
+                actor_id,
+            )
+            return True
         if (
             actor_id
             in [

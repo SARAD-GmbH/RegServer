@@ -85,10 +85,12 @@ Modern Standby (S0 Low Power Idle)
 ----------------------------------
 
 On Windows 11 systems using Modern Standby, the service can remain active while
-the system enters low-power idle states. The RegServer therefore detects resume
-events (service power notifications and monotonic clock jumps), suppresses
-emergency shutdowns during a configurable grace period (default: 300 s), and
-triggers recovery (USB/serial rescan and mDNS restart).
+the system enters low-power idle states. The RegServer therefore detects suspend
+and resume events (service power notifications and monotonic clock jumps),
+pauses its watchdogs and volatile components (mDNS, MQTT, serial/Modbus) while
+suspended, suppresses emergency shutdowns during the suspend state and a
+configurable grace period (default: 300 s), and triggers recovery (USB/serial
+rescan and mDNS restart) after resume.
 
 For diagnosis on affected systems use::
 

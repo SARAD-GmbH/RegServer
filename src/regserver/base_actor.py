@@ -37,6 +37,7 @@ from regserver.actor_messages import (ActorType, GetDeviceStatusMsg,
                                       UnsubscribeMsg, UpdateActorDictMsg,
                                       UpdateDeviceStatusMsg)
 from regserver.logger import logger
+from regserver.power import shutdown_suppressed
 from regserver.shutdown import is_flag_set, system_shutdown
 
 
@@ -156,6 +157,15 @@ class BaseActor(ActorTypeDispatcher):
     def receiveMsg_PoisonMessage(self, msg, sender):
         # pylint: disable=invalid-name
         """Handler for PoisonMessage"""
+        if shutdown_suppressed():
+            logger.warning(
+                "%s for %s from %s -> PoisonMessage ignored during "
+                "suspend/resume grace period",
+                msg,
+                self.my_id,
+                sender,
+            )
+            return
         logger.critical("%s for %s from %s", msg, self.my_id, sender)
         system_shutdown()
 
@@ -235,6 +245,14 @@ class BaseActor(ActorTypeDispatcher):
         elif isinstance(msg.deadMessage, (RecentValueMsg)):
             logger.error("%s for %s from %s", msg, self.my_id, sender)
         else:
+            if shutdown_suppressed():
+                logger.warning(
+                    "%s -> DeadEnvelope during suspend/resume grace period "
+                    "(ignored): %s",
+                    self.my_id,
+                    msg,
+                )
+                return
             logger.critical("%s for %s from %s", msg, self.my_id, sender)
             logger.critical("%s -> Emergency shutdown", self.my_id)
             system_shutdown()
@@ -245,6 +263,15 @@ class BaseActor(ActorTypeDispatcher):
         DeadEnvelope."""
         logger.debug("%s for %s from %s", msg, self.my_id, sender)
         if msg.child in self.child_actors:
+            if shutdown_suppressed():
+                logger.warning(
+                    "%s doesn't exist as child of %s but is still in %s -> "
+                    "ignored during suspend/resume grace period",
+                    msg.child,
+                    self.my_id,
+                    self.child_actors,
+                )
+                return
             logger.critical(
                 "%s doesn't exist as child of %s but is still in %s",
                 msg.child,
@@ -258,6 +285,15 @@ class BaseActor(ActorTypeDispatcher):
     def receiveUnrecognizedMessage(self, msg, sender):
         # pylint: disable=invalid-name
         """Handler for messages that do not fit the spec."""
+        if shutdown_suppressed():
+            logger.warning(
+                "Unrecognized %s for %s from %s -> ignored during "
+                "suspend/resume grace period",
+                msg,
+                self.my_id,
+                sender,
+            )
+            return
         logger.critical(
             "Unrecognized %s for %s from %s -> Emergency shutdown",
             msg,

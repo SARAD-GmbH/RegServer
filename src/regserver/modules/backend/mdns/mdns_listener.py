@@ -19,7 +19,7 @@ from regserver.actor_messages import KillMsg, SetupLanDeviceMsg
 from regserver.config import lan_backend_config
 from regserver.helpers import get_actor, get_ip, sarad_protocol, short_id
 from regserver.logger import logger
-from regserver.power import in_grace_period
+from regserver.power import is_suspended, shutdown_suppressed
 from regserver.shutdown import is_flag_set, system_shutdown
 from sarad.global_helpers import decode_instr_id  # type: ignore
 from thespian.actors import ActorSystem  # type: ignore
@@ -174,6 +174,10 @@ class MdnsListener(ServiceListener):
 
     def start(self, service_type):
         """Start the ZeroConf listener thread"""
+        if is_suspended():
+            logger.info("Zeroconf listener start deferred during suspend")
+            self._update_activity()
+            return
         if not lan_backend_config.get("HOSTS_WHITELIST", []):
             try:
                 self.zeroconf = Zeroconf(
@@ -181,20 +185,30 @@ class MdnsListener(ServiceListener):
                     interfaces=[get_ip(ipv6=False), "127.0.0.1"],
                 )
                 self.browser = ServiceBrowser(self.zeroconf, service_type, self)
-            except (OSError, BadTypeInNameException, NonUniqueNameException) as exception:
+            except (
+                OSError,
+                BadTypeInNameException,
+                NonUniqueNameException,
+            ) as exception:
                 logger.critical(
-                    "An error occurred while initializing the ServiceBrowser: %s", exception
+                    "An error occurred while initializing the ServiceBrowser: %s",
+                    exception,
                 )
-                if not in_grace_period():
+                if not shutdown_suppressed():
                     system_shutdown()
                 else:
-                    logger.warning("Deferring Zeroconf shutdown during resume grace period")
+                    logger.warning(
+                        "Deferring Zeroconf shutdown during suspend/resume grace period"
+                    )
         self._update_activity()
 
     def add_service(self, zc: Zeroconf, type_: str, name: str) -> None:
         # pylint: disable=invalid-name
         """Hook, being called when a new service
         representing a device is being detected"""
+        if is_suspended():
+            logger.debug("[Add] Ignored during suspend: %s", name)
+            return
         logger.debug("[Add] Service %s of type %s", name, type_)
         hostname = self._get_hostname(zc, type_, name)
         data = self.convert_properties(zc, type_, name)
@@ -237,6 +251,9 @@ class MdnsListener(ServiceListener):
         # pylint: disable=invalid-name
         """Hook, being called when a regular shutdown of a service
         representing a device is being detected"""
+        if is_suspended():
+            logger.debug("[Del] Ignored during suspend: %s", name)
+            return
         logger.info("[Del] Service %s of type %s", name, type_)
         info = zc.get_service_info(
             type_, name, timeout=int(lan_backend_config["MDNS_TIMEOUT"])
@@ -273,6 +290,8 @@ class ZeroconfWatchdog:
         self.timeout = timeout_seconds
         self.listener = None
         self.running = False
+        self.paused = False
+        self._lock = threading.Lock()
         self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self.registrar = registrar_actor
         retry_interval = 3
@@ -284,15 +303,28 @@ class ZeroconfWatchdog:
 
     def start(self):
         """Start the Zeroconf Listener"""
-        self.running = True
-        self._bootstrap_zeroconf()
+        with self._lock:
+            self.running = True
+            self.paused = False
+            self._bootstrap_zeroconf()
         self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self.thread.start()
 
+    def pause(self):
+        """Pause the listener while the system is suspended."""
+        with self._lock:
+            logger.info("Zeroconf listener paused")
+            self.paused = True
+            self._cleanup()
+
     def restart(self):
         """Restart the Zeroconf Listener after cleanup"""
-        self._cleanup()
-        self._bootstrap_zeroconf()
+        with self._lock:
+            if not self.running:
+                return
+            self.paused = False
+            self._cleanup()
+            self._bootstrap_zeroconf()
 
     def trigger_restart(self):
         """Public restart trigger used after system resume."""
@@ -300,6 +332,9 @@ class ZeroconfWatchdog:
         self.restart()
 
     def _bootstrap_zeroconf(self):
+        if self.paused or is_suspended():
+            logger.debug("Zeroconf listener bootstrap deferred")
+            return
         logger.debug("Start Zeroconf listener...")
         self.listener = MdnsListener(self.registrar)
         # Startet das Listening für den spezifischen Service-Typ
@@ -316,8 +351,11 @@ class ZeroconfWatchdog:
 
     def _monitor_loop(self):
         while self.running:
-            time.sleep(1)  # Überprüfungsintervall
+            if self.paused or shutdown_suppressed():
+                # No activity during suspend or while the network is settling.
+                continue
             if not self.listener:
+                self._bootstrap_zeroconf()
                 continue
             time_since_last_activity = time.time() - self.listener.get_last_activity()
             # Wenn das Timeout überschritten wurde, starten wir neu
@@ -327,8 +365,12 @@ class ZeroconfWatchdog:
                     int(time_since_last_activity),
                 )
                 self.restart()
+            time.sleep(0.5)  # Überprüfungsintervall
 
     def stop(self):
         """Stop the Zeroconf Listener"""
-        self.running = False
-        self._cleanup()
+        with self._lock:
+            self.running = False
+            if self.thread.is_alive():
+                self.thread.join(0.6)
+            self._cleanup()

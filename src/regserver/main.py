@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import timedelta
 from multiprocessing import (Process, cpu_count, freeze_support,
                              set_start_method)
 from time import sleep
@@ -29,8 +29,8 @@ from thespian.actors import ActorSystem  # type: ignore
 from thespian.actors import Thespian_ActorStatus
 from thespian.system.messages.status import Thespian_StatusReq  # type: ignore
 
-from regserver.actor_messages import (Frontend, KillMsg, RescanMsg, ResumeMsg,
-                                      SetupMsg, TransportTechnology)
+from regserver.actor_messages import (Frontend, KillMsg, ResumeMsg, SetupMsg,
+                                      TransportTechnology)
 from regserver.config import (CONFIG_FILE, FRMT, PING_FILE_NAME, actor_config,
                               backend_config, config, frontend_config,
                               lan_backend_config, power_config,
@@ -39,7 +39,9 @@ from regserver.logdef import LOGFILENAME, logcfg
 from regserver.logger import logger
 from regserver.modules.backend.mdns.mdns_listener import ZeroconfWatchdog
 from regserver.modules.frontend.modbus.modbus_rtu import ModbusRtu
-from regserver.power import consume_resume, notify_resume
+from regserver.power import (consume_resume, is_suspended, notify_resume,
+                             reset_stale_suspend, shutdown_suppressed,
+                             suppression_reason)
 from regserver.registrar import Registrar
 from regserver.restapi import create_api_app
 from regserver.shutdown import (is_flag_set, kill_processes, set_file_flag,
@@ -87,8 +89,11 @@ class Main:
         self.hWaitStop = threading.Event()
         self.hWaitStop.clear()
         self._resume_recovering = False
+        self._suspend_active = False
+        self._modbus_configured = Frontend.MODBUS_RTU in frontend_config
 
     def start(self):
+        reset_stale_suspend()
         try:
             self.system = ActorSystem(
                 systemBase=actor_config["systemBase"],
@@ -181,11 +186,7 @@ class Main:
                 )
             self.api_process.start()
         if Frontend.MODBUS_RTU in frontend_config:
-            try:
-                self.modbus_rtu = ModbusRtu(self.registrar_actor)
-                self.modbus_rtu.start()
-            except SerialException as exception:
-                logger.error("Modbus RTU not functional: %s", exception)
+            self._start_modbus()
         if TransportTechnology.LOCAL in backend_config:
             usb_listener = UsbListener(self.registrar_actor)
             self.usb_listener_thread = threading.Thread(
@@ -218,12 +219,7 @@ class Main:
                 self.lan_backend.stop()
             except Exception as exception:  # pylint: disable=broad-except
                 logger.critical(exception)
-        if self.modbus_rtu is not None:
-            logger.info("Terminate ModbusRtu")
-            try:
-                self.modbus_rtu.stop()
-            except Exception as exception:  # pylint: disable=broad-except
-                logger.critical(exception)
+        self._stop_modbus()
         if (
             (Frontend.REST in frontend_config)
             and (self.api_process is not None)
@@ -261,12 +257,7 @@ class Main:
                 self.lan_backend.stop()
             except Exception as exception:  # pylint: disable=broad-except
                 logger.critical(exception)
-        if self.modbus_rtu is not None:
-            logger.info("Terminate ModbusRtu")
-            try:
-                self.modbus_rtu.stop()
-            except Exception as exception:  # pylint: disable=broad-except
-                logger.critical(exception)
+        self._stop_modbus()
         if (
             (Frontend.REST in frontend_config)
             and (self.api_process is not None)
@@ -346,6 +337,46 @@ class Main:
             if thread.name != "MainThread":
                 logger.warning("Thread still alive after killing: %s", thread.name)
 
+    def _start_modbus(self):
+        """Create and start the Modbus RTU frontend (best effort)."""
+        if not self._modbus_configured:
+            return
+        try:
+            self.modbus_rtu = ModbusRtu(self.registrar_actor)
+            self.modbus_rtu.start()
+        except SerialException as exception:
+            logger.error("Modbus RTU not functional: %s", exception)
+        except Exception as exception:  # pylint: disable=broad-except
+            logger.error("Could not start Modbus RTU: %s", exception)
+
+    def _stop_modbus(self):
+        """Stop the Modbus RTU frontend and release the serial port."""
+        if self.modbus_rtu is None:
+            return
+        logger.info("Terminate ModbusRtu")
+        try:
+            self.modbus_rtu.stop()
+        except Exception as exception:  # pylint: disable=broad-except
+            logger.warning("Could not stop Modbus RTU: %s", exception)
+        self.modbus_rtu = None
+
+    def pause_components(self):
+        """Quiesce components that rely on volatile network/serial resources.
+
+        Called while the system is suspended (Modern Standby). The components
+        are reinitialized by ``recover_after_resume()``.
+        """
+        self._stop_modbus()
+        if self.lan_backend is not None:
+            logger.info("Pausing Zeroconf listener during suspend")
+            try:
+                if hasattr(self.lan_backend, "pause"):
+                    self.lan_backend.pause()
+                else:
+                    self.lan_backend.stop()
+            except Exception as exception:  # pylint: disable=broad-except
+                logger.warning("Could not pause Zeroconf listener: %s", exception)
+
     def outer_watchdog(self, number_of_trials=0) -> bool:
         """Checks the existance of the Registrar Actor.
 
@@ -409,6 +440,12 @@ class Main:
             args.exc_type, args.exc_value, args.exc_traceback
         )
         logger.critical("Traceback: %s", formatted_exception)
+        reason = suppression_reason()
+        if reason:
+            logger.warning(
+                "[custom_hook] Deferring thread failure handling during %s", reason
+            )
+            return
         if (
             args.exc_type == OSError
             and ("ServiceBrowser" in args.thread)
@@ -451,6 +488,9 @@ class Main:
             deadline = time.monotonic() + 60
             ip_addr = "127.0.0.1"
             while time.monotonic() < deadline and is_flag_set()[0]:
+                if is_suspended():
+                    logger.info("Suspend started again during resume recovery")
+                    return
                 try:
                     from regserver.helpers import get_ip
 
@@ -462,6 +502,9 @@ class Main:
                     break
                 sleep(2)
             logger.info("Post-resume network check: ip=%s", ip_addr)
+            if is_suspended():
+                logger.info("Suspend restarted before components were recovered")
+                return
 
             if self.lan_backend is not None:
                 logger.info("Restarting Zeroconf listener after resume")
@@ -473,32 +516,13 @@ class Main:
                 except Exception as exception:  # pylint: disable=broad-except
                     logger.warning("Could not restart Zeroconf listener: %s", exception)
 
-            if self.registrar_actor is not None and self.system is not None:
-                try:
-                    self.system.tell(self.registrar_actor, RescanMsg(host="127.0.0.1"))
-                except Exception as exception:  # pylint: disable=broad-except
-                    logger.warning(
-                        "Could not trigger post-resume rescan: %s", exception
-                    )
-                try:
-                    self.system.tell(self.registrar_actor, RescanMsg())
-                except Exception as exception:  # pylint: disable=broad-except
-                    logger.debug(
-                        "Could not trigger full post-resume rescan: %s", exception
-                    )
+            # ResumeMsg is forwarded by the Registrar to the Cluster actor and
+            # the mDNS scheduler. Those handle the rescan and the recreation of
+            # the advertisers. Do not trigger additional rescans here; doing so
+            # causes a storm of actor removals during the wake-up phase.
 
-            if self.modbus_rtu is not None:
-                logger.info("Reinitializing Modbus RTU frontend after resume")
-                try:
-                    self.modbus_rtu.stop()
-                except Exception:  # pylint: disable=broad-except
-                    pass
-                try:
-                    self.modbus_rtu.start()
-                except Exception as exception:  # pylint: disable=broad-except
-                    logger.warning(
-                        "Could not restart Modbus RTU after resume: %s", exception
-                    )
+            self._stop_modbus()
+            self._start_modbus()
 
             logger.info("Post-resume recovery finished")
         finally:
@@ -514,6 +538,7 @@ class Main:
         registrar_is_down = False
         last_loop = time.monotonic()
         resume_threshold = float(power_config.get("RESUME_DETECTION_THRESHOLD", 60))
+        resume_grace = float(power_config.get("RESUME_GRACE_PERIOD", 300))
         while is_flag_set()[0]:
             now = time.monotonic()
             gap = now - last_loop
@@ -523,8 +548,21 @@ class Main:
                     "Starting recovery instead of emergency shutdown.",
                     gap,
                 )
-                notify_resume(float(power_config.get("RESUME_GRACE_PERIOD", 300)))
+                notify_resume(resume_grace)
             last_loop = now
+
+            if is_suspended():
+                if not self._suspend_active:
+                    self._suspend_active = True
+                    logger.info(
+                        "System is suspended; pausing watchdogs and volatile components"
+                    )
+                    self.pause_components()
+                # Keep the watchdog from firing immediately after resume.
+                last_trial = time.monotonic()
+                sleep(1)
+                continue
+            self._suspend_active = False
 
             if consume_resume():
                 if self.registrar_actor is not None and self.system is not None:
@@ -537,6 +575,13 @@ class Main:
                 self.recover_after_resume()
                 # Give actors time to settle before watchdog judgement.
                 last_trial = time.monotonic()
+
+            # During the post-resume grace period the outer watchdog must not
+            # judge the actor system while network and actors are settling.
+            if shutdown_suppressed():
+                last_trial = time.monotonic()
+                sleep(1)
+                continue
 
             if (now - last_trial) > interval:
                 registrar_is_down = not self.outer_watchdog(

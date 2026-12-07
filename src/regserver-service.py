@@ -21,7 +21,8 @@ import win32service
 import win32serviceutil
 
 import regserver.main
-from regserver.power import notify_resume
+from regserver.config import power_config
+from regserver.power import begin_suspend, notify_resume
 from regserver.shutdown import system_shutdown
 from regserver.version import VERSION
 
@@ -46,7 +47,10 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
 
     def custom_hook(self, args):
         """Custom exception hook to handle exceptions that occured within threads."""
-        self.service_shutdown(with_error=True, fast=False)
+        if self.service_shutdown(with_error=True, fast=False):
+            # Only abort the process when the shutdown was not suppressed
+            # because the machine is suspended or just waking up.
+            os.kill(os.getpid(), signal.SIGABRT)
 
     def GetAcceptedControls(self):
         """Override the base class so we can accept additional events."""
@@ -56,12 +60,17 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         return rc
 
     def service_shutdown(self, with_error, fast):
-        """Shutdown of the Windows service"""
+        """Shutdown of the Windows service.
+
+        Returns:
+            bool: True if the shutdown was initiated, False if it was suppressed.
+        """
+        shutdown_requested = system_shutdown(with_error=with_error, fast=fast)
+        if not shutdown_requested:
+            return False
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         win32event.SetEvent(self.hWaitStop)
-        system_shutdown(with_error=with_error, fast=fast)
-        if with_error:
-            os.kill(os.getpid(), signal.SIGABRT)
+        return True
 
     def SvcOtherEx(self, control, event_type, data):
         """All extra events are sent via SvcOtherEx (SvcOther remains as a
@@ -72,6 +81,7 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         """
         SERVICE_CONTROL_POWEREVENT = 0x0000000D
         PBT_APMSUSPEND = 0x0004
+        PBT_APMRESUMECRITICAL = 0x0006
         PBT_APMRESUMESUSPEND = 0x0007
         PBT_APMRESUMEAUTOMATIC = 0x0012
         if control == win32service.SERVICE_CONTROL_PRESHUTDOWN:
@@ -81,13 +91,20 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
             servicemanager.LogInfoMsg(
                 f"Power event: control={control}, type={event_type}, data={data}"
             )
-            if event_type in (PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC):
-                notify_resume()
+            if event_type in (
+                PBT_APMRESUMESUSPEND,
+                PBT_APMRESUMEAUTOMATIC,
+                PBT_APMRESUMECRITICAL,
+            ):
+                notify_resume(float(power_config.get("RESUME_GRACE_PERIOD", 300)))
                 servicemanager.LogInfoMsg(
                     "Resume power event received; recovery delegated to main loop"
                 )
             elif event_type == PBT_APMSUSPEND:
-                servicemanager.LogInfoMsg("Suspend power event received")
+                begin_suspend(source="service")
+                servicemanager.LogInfoMsg(
+                    "Suspend power event received; pausing volatile components"
+                )
         else:
             servicemanager.LogInfoMsg(
                 f"Other service control event: control={control}, type={event_type}"

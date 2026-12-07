@@ -19,10 +19,10 @@ except ImportError:
 from time import sleep
 from typing import override
 
-from regserver.actor_messages import InstrAddedMsg, InstrRemovedMsg
+from regserver.actor_messages import InstrAddedMsg
 from regserver.logger import logger
 from regserver.modules.backend.usb.base_listener import BaseListener
-from regserver.power import notify_resume
+from regserver.power import begin_suspend, notify_resume
 from thespian.actors import ActorSystem  # type: ignore
 
 
@@ -162,6 +162,7 @@ class UsbListener(BaseListener):
                     logger.warning("Could not trigger post-resume USB rescan: %s", exception)
             elif wparam == PBT_APMSUSPEND:
                 logger.info("WM_POWERBROADCAST suspend event received")
+                begin_suspend(source="win_listener")
             else:
                 logger.debug("WM_POWERBROADCAST event wparam=%s lparam=%s", hex(wparam), _lparam)
             return True

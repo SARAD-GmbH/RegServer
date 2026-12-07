@@ -20,7 +20,7 @@ from regserver.base_actor import BaseActor
 from regserver.config import lan_frontend_config, rest_frontend_config
 from regserver.helpers import get_hostname, get_ip, short_id
 from regserver.logger import logger
-from regserver.power import in_grace_period
+from regserver.power import shutdown_suppressed
 from regserver.shutdown import is_flag_set, system_shutdown
 from zeroconf import ServiceInfo, Zeroconf
 from zeroconf._exceptions import (EventLoopBlocked, NonUniqueNameException,
@@ -141,11 +141,12 @@ class MdnsAdvertiserActor(BaseActor):
             logger.critical(
                 "Exception in register_service of %s: %s", self.my_id, exception
             )
-            if not in_grace_period():
+            if not shutdown_suppressed():
                 system_shutdown()
             else:
                 logger.warning(
-                    "Deferring shutdown for %s during resume grace period", self.my_id
+                    "Deferring shutdown for %s during suspend/resume grace period",
+                    self.my_id,
                 )
         except NonUniqueNameException:
             logger.error(

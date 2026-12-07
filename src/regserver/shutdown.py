@@ -15,7 +15,7 @@ import psutil
 
 from regserver.config import actor_config, home
 from regserver.logger import logger
-from regserver.power import in_grace_period
+from regserver.power import suppression_reason
 
 FLAGFILENAME = f"{home}{os.path.sep}stop.file"
 
@@ -103,16 +103,25 @@ def system_shutdown(with_error=True, fast=False):
     Args:
        with_error (bool): True indicates that the programm shall be terminated with error
        fast (bool): True indicates a fast shutdown without normal cleanup.
+
+    Returns:
+        bool: True if the shutdown was initiated, False if it was suppressed
+              because the system is suspended or in the post-resume grace period.
     """
-    if with_error and in_grace_period():
+    reason = suppression_reason() if with_error else ""
+    if reason:
         logger.warning(
-            "Suppressing emergency shutdown during post-resume grace period "
-            "(with_error=%s, fast=%s)", with_error, fast,
+            "Suppressing emergency shutdown during %s "
+            "(with_error=%s, fast=%s)",
+            reason,
+            with_error,
+            fast,
         )
-        return
+        return False
     actor_config["OUTER_WATCHDOG_TRIALS"] = 0
     actor_config["KEEPALIVE_INTERVAL"] = 0
     set_file_flag(running=False, with_error=with_error, fast=fast)
+    return True
 
 
 def kill_processes(regex):
