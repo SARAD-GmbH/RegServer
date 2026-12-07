@@ -682,7 +682,6 @@ DEFAULT_RESUME_GRACE_PERIOD = 300  # seconds
 DEFAULT_RESUME_DETECTION_THRESHOLD = 60  # seconds
 DEFAULT_RESUME_RECOVERY = True
 DEFAULT_SUSPEND_HANDLING = True
-DEFAULT_SUSPEND_MAX_DURATION = 86400  # seconds
 power_config = {
     "RESUME_GRACE_PERIOD": int(
         cust_dict.get("power", {}).get(
@@ -699,10 +698,5 @@ power_config = {
     ),
     "SUSPEND_HANDLING": bool(
         cust_dict.get("power", {}).get("suspend_handling", DEFAULT_SUSPEND_HANDLING)
-    ),
-    "SUSPEND_MAX_DURATION": int(
-        cust_dict.get("power", {}).get(
-            "suspend_max_duration", DEFAULT_SUSPEND_MAX_DURATION
-        )
     ),
 }

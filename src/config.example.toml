@@ -612,10 +612,3 @@
 ## notifications restart them. Disable only for debugging.
 ### Default: true
 #suspend_handling = true
-
-### Key: suspend_max_duration
-## Defensive upper bound in seconds for the suspend state. If a resume
-## notification is lost, the suspend state is cleared automatically after this
-## time so that emergency shutdowns are not suppressed forever.
-### Default: 86400
-#suspend_max_duration = 86400

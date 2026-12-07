@@ -40,7 +40,7 @@ from regserver.logger import logger
 from regserver.modules.backend.mdns.mdns_listener import ZeroconfWatchdog
 from regserver.modules.frontend.modbus.modbus_rtu import ModbusRtu
 from regserver.power import (consume_resume, is_suspended, notify_resume,
-                             reset_stale_suspend, shutdown_suppressed,
+                             reset_at_startup, shutdown_suppressed,
                              suppression_reason)
 from regserver.registrar import Registrar
 from regserver.restapi import create_api_app
@@ -93,7 +93,7 @@ class Main:
         self._modbus_configured = Frontend.MODBUS_RTU in frontend_config
 
     def start(self):
-        reset_stale_suspend()
+        reset_at_startup()
         try:
             self.system = ActorSystem(
                 systemBase=actor_config["systemBase"],

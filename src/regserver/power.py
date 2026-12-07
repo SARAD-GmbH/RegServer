@@ -29,7 +29,6 @@ from regserver.logger import logger
 
 _STATE_FILENAME = "power.state"
 _DEFAULT_GRACE_PERIOD = 300  # seconds
-_DEFAULT_MAX_SUSPEND = 86400  # seconds (defensive upper bound)
 
 _lock = threading.Lock()
 _resume_event = threading.Event()
@@ -48,10 +47,6 @@ def _power_config() -> dict:
 
 def _grace_period() -> float:
     return float(_power_config().get("RESUME_GRACE_PERIOD", _DEFAULT_GRACE_PERIOD))
-
-
-def _max_suspend_duration() -> float:
-    return float(_power_config().get("SUSPEND_MAX_DURATION", _DEFAULT_MAX_SUSPEND))
 
 
 def _boot_time() -> float:
@@ -82,7 +77,6 @@ def _default_state() -> dict:
         "suspended": False,
         "suspend_source": "",
         "suspend_since": 0.0,
-        "suspend_until": 0.0,
         "grace_until": 0.0,
         "last_resume": 0.0,
         "boot_time": _boot_time(),
@@ -154,19 +148,18 @@ def _write_state(state: dict) -> None:
             pass
 
 
-def begin_suspend(source: str = "", max_duration_s: float | None = None) -> None:
+def begin_suspend(source: str = "") -> None:
     """Record that the system is about to enter suspend/Modern Standby.
+
+    The state is cleared only by an explicit resume notification (or by a
+    fresh process at startup), not by a timer.
 
     Args:
         source: A short description of where the notification came from.
-        max_duration_s: Defensive upper bound after which the suspend state is
-            cleared automatically (default from ``[power]`` configuration).
     """
     if not _power_config().get("SUSPEND_HANDLING", True):
         logger.info("Suspend handling disabled by configuration (%s)", source)
         return
-    if max_duration_s is None:
-        max_duration_s = _max_suspend_duration()
     now = time.monotonic()
     with _lock:
         state = _read_state()
@@ -176,7 +169,6 @@ def begin_suspend(source: str = "", max_duration_s: float | None = None) -> None
         state["suspended"] = True
         state["suspend_source"] = source
         state["suspend_since"] = now
-        state["suspend_until"] = now + float(max_duration_s) if max_duration_s else 0.0
         _write_state(state)
     logger.info("System suspend detected (source=%s)", source)
 
@@ -190,7 +182,6 @@ def end_suspend() -> None:
         state["suspended"] = False
         state["suspend_source"] = ""
         state["suspend_since"] = 0.0
-        state["suspend_until"] = 0.0
         _write_state(state)
     logger.info("System suspend state cleared")
 
@@ -214,7 +205,6 @@ def notify_resume(duration_s: float | None = None) -> None:
         state["suspended"] = False
         state["suspend_source"] = ""
         state["suspend_since"] = 0.0
-        state["suspend_until"] = 0.0
         state["last_resume"] = now
         state["grace_until"] = max(
             float(state.get("grace_until", 0) or 0),
@@ -246,86 +236,29 @@ def consume_resume() -> bool:
     return False
 
 
-def os_reports_suspended() -> bool | None:
-    """Ask Windows whether the machine is currently suspended.
+def reset_at_startup() -> None:
+    """Clear a suspend state left behind by a previous process.
 
-    Returns ``None`` if the state cannot be determined (non-Windows platforms
-    or API failure). This is used at startup to discard a suspend state that
-    was left in the state file while the service was not running.
+    The shared state file survives a service restart, but a fresh process
+    cannot know reliably whether the machine was suspended while it was not
+    running. Starting in the awake state avoids suppressing watchdogs forever
+    after a restart; the next suspend/resume notification re-establishes the
+    state. No grace period is started here.
     """
-    if os.name != "nt":
-        return None
-    try:
-        import ctypes  # pylint: disable=import-outside-toplevel
-
-        class SystemPowerStatus(ctypes.Structure):
-            """Minimal SYSTEM_POWER_STATUS structure."""
-
-            _fields_ = [
-                ("ACLineStatus", ctypes.c_ubyte),
-                ("BatteryFlag", ctypes.c_ubyte),
-                ("BatteryLifePercent", ctypes.c_ubyte),
-                ("SystemStatusFlag", ctypes.c_ubyte),
-                ("BatteryLifeTime", ctypes.c_ulong),
-                ("BatteryFullLifeTime", ctypes.c_ulong),
-            ]
-
-        status = SystemPowerStatus()
-        if not ctypes.windll.kernel32.GetSystemPowerStatus(
-            ctypes.byref(status)
-        ):
-            return None
-        # SystemStatusFlag == 1 means the system is suspended.
-        return bool(status.SystemStatusFlag)
-    except Exception as exception:  # pylint: disable=broad-except
-        logger.debug("Could not query system power status: %s", exception)
-        return None
-
-
-def reset_stale_suspend() -> None:
-    """Discard a suspend state left behind while the service was stopped.
-
-    The shared state file survives a service restart. If the machine is awake
-    again when the service starts, the old suspend state must not pause the
-    watchdogs indefinitely; instead a normal post-resume grace period is
-    started. When the system is still suspended (or the state cannot be
-    queried), the suspend state is kept.
-    """
-    state = _read_state()
-    if not state.get("suspended"):
-        return
-    if os_reports_suspended() is not False:
-        return
-    now = time.monotonic()
     with _lock:
         state = _read_state()
-        if not state.get("suspended") or os_reports_suspended() is not False:
+        if not state.get("suspended"):
             return
         state["suspended"] = False
         state["suspend_source"] = ""
         state["suspend_since"] = 0.0
-        state["suspend_until"] = 0.0
-        state["grace_until"] = max(
-            float(state.get("grace_until", 0) or 0),
-            now + _grace_period(),
-        )
         _write_state(state)
-    logger.info("Discarded stale suspend state found at service startup")
+    logger.info("Cleared stale suspend state at startup")
 
 
 def is_suspended() -> bool:
     """Return True while the system is in the suspend/Modern Standby state."""
-    state = _read_state()
-    if not state.get("suspended"):
-        return False
-    suspend_until = float(state.get("suspend_until", 0) or 0)
-    if suspend_until and time.monotonic() > suspend_until:
-        logger.warning(
-            "Suspend state exceeded its maximum duration; clearing it defensively"
-        )
-        end_suspend()
-        return False
-    return True
+    return bool(_read_state().get("suspended"))
 
 
 def in_grace_period() -> bool:
