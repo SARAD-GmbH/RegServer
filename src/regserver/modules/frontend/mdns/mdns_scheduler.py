@@ -42,6 +42,7 @@ class MdnsSchedulerActor(BaseActor):
     @override
     def __init__(self):
         super().__init__()
+        self.actor_type = ActorType.ADVERTISER
 
     @override
     def receiveMsg_SetupMsg(self, msg, sender):
@@ -102,7 +103,9 @@ class MdnsSchedulerActor(BaseActor):
                 try:
                     self.send(self.child_actors[actor_id]["actor_address"], KillMsg())
                 except Exception as exception:  # pylint: disable=broad-except
-                    logger.warning("Could not kill %s during resume: %s", actor_id, exception)
+                    logger.warning(
+                        "Could not kill %s during resume: %s", actor_id, exception
+                    )
         for device_id in active_devices:
             if transport_technology(device_id) in lan_frontend_config["GATEWAY"]:
                 self._create_instrument(device_id)

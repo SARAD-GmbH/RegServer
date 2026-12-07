@@ -158,6 +158,7 @@ class ActorType(Enum):
     DEVICE = 1
     HOST = 2
     NODE = 4
+    ADVERTISER = 8
 
 
 class TransportTechnology(IntEnum):

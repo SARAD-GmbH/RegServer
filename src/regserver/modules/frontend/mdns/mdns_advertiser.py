@@ -34,6 +34,7 @@ class MdnsAdvertiserActor(BaseActor):
     @override
     def __init__(self):
         super().__init__()
+        self.actor_type = ActorType.ADVERTISER
         self.device_actor = None
         self.tcp_port = rest_frontend_config["API_PORT"]
         self.service = None
@@ -143,7 +144,9 @@ class MdnsAdvertiserActor(BaseActor):
             if not in_grace_period():
                 system_shutdown()
             else:
-                logger.warning("Deferring shutdown for %s during resume grace period", self.my_id)
+                logger.warning(
+                    "Deferring shutdown for %s during resume grace period", self.my_id
+                )
         except NonUniqueNameException:
             logger.error(
                 "%s %s in register_service",
@@ -222,4 +225,6 @@ class MdnsAdvertiserActor(BaseActor):
             if self.service_name:
                 self.__start_advertising()
         except Exception as exception:  # pylint: disable=broad-except
-            logger.warning("Could not refresh mDNS advertiser after resume: %s", exception)
+            logger.warning(
+                "Could not refresh mDNS advertiser after resume: %s", exception
+            )
