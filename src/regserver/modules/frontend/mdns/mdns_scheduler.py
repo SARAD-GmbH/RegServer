@@ -14,7 +14,7 @@ Author
 
 from typing import override
 
-from regserver.actor_messages import (ActorType, KillMsg, ResumeMsg,
+from regserver.actor_messages import (ActorType, KillMsg,
                                       SetupMdnsAdvertiserActorMsg)
 from regserver.base_actor import BaseActor
 from regserver.config import lan_frontend_config

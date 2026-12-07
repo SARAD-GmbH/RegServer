@@ -15,7 +15,7 @@ import socket
 import time
 from typing import override
 
-from regserver.actor_messages import OnlineStatusMsg, ResumeMsg
+from regserver.actor_messages import ActorType, OnlineStatusMsg
 from regserver.base_actor import BaseActor
 from regserver.config import lan_frontend_config, rest_frontend_config
 from regserver.helpers import get_hostname, get_ip, short_id

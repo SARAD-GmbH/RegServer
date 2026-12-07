@@ -17,7 +17,7 @@ from typing import override
 from regserver.actor_messages import (ActorType, HostInfoMsg, HostObj, KillMsg,
                                       ReturnLocalPortsMsg, ReturnLoopPortsMsg,
                                       ReturnNativePortsMsg, ReturnUsbPortsMsg,
-                                      ResumeMsg, SetupComActorMsg, TransportTechnology)
+                                      SetupComActorMsg, TransportTechnology)
 from regserver.base_actor import BaseActor
 from regserver.config import config, local_backend_config, rs485_backend_config
 from regserver.helpers import get_is_id
