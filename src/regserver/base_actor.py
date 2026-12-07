@@ -27,10 +27,10 @@ from regserver.actor_messages import (ActorType, GetDeviceStatusMsg,
                                       KeepAliveMsg, KillMsg, MqttReceiveMsg,
                                       Parent, PrepareMqttActorMsg,
                                       RecentValueMsg, RescanAckMsg,
-                                      ReservationStatusMsg, RxBinaryMsg,
-                                      SetDeviceStatusMsg, SetRtcAckMsg,
-                                      SetupMsg, SetupUsbActorMsg, SubscribeMsg,
-                                      SubscribeToActorDictMsg,
+                                      ReservationStatusMsg, ResumeMsg,
+                                      RxBinaryMsg, SetDeviceStatusMsg,
+                                      SetRtcAckMsg, SetupMsg, SetupUsbActorMsg,
+                                      SubscribeMsg, SubscribeToActorDictMsg,
                                       SubscribeToDeviceStatusMsg,
                                       UnSubscribeFromActorDictMsg,
                                       UnSubscribeFromDeviceStatusMsg,
@@ -230,7 +230,7 @@ class BaseActor(ActorTypeDispatcher):
             ),
         ):
             self.send(self.registrar, UnsubscribeMsg(msg.deadAddress))
-        elif isinstance(msg.deadMessage, (KeepAliveMsg)):
+        elif isinstance(msg.deadMessage, (KeepAliveMsg, ResumeMsg)):
             logger.warning("%s for %s from %s", msg, self.my_id, sender)
         elif isinstance(msg.deadMessage, (RecentValueMsg)):
             logger.error("%s for %s from %s", msg, self.my_id, sender)
