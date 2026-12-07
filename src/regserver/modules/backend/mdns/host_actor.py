@@ -247,6 +247,11 @@ class HostActor(BaseActor):
             if self.scan_interval:
                 self.wakeupAfter(timedelta(seconds=self.scan_interval), payload="scan")
 
+    def receiveMsg_ResumeMsg(self, msg, sender):
+        # pylint: disable=invalid-name
+        """Handle host resume."""
+        logger.info("%s for %s from %s", msg, self.my_id, sender)
+
     def _ping(self):
         if (not self.ping_thread.is_alive()) and (not self.scan_thread.is_alive()):
             self.ping_thread = Thread(target=self._ping_function, daemon=True)

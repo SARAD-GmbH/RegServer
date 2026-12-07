@@ -173,6 +173,11 @@ class Is1Listener(BaseActor):
             payload="Rescan",
         )
 
+    def receiveMsg_ResumeMsg(self, msg, sender):
+        # pylint: disable=invalid-name
+        """Handle resume by doing nothing."""
+        logger.info("%s for %s from %s", msg, self.my_id, sender)
+
     def listen(self):
         """Listen for notification from Instrument Server"""
         server_socket = self.read_list[0]

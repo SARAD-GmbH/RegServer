@@ -138,6 +138,11 @@ class MqttClientActor(MqttBaseActor):
         self.mqttc.message_callback_add(f"{self.group}/+/+/ack", self.on_instr_ack)
         self.mqttc.message_callback_add(f"{self.group}/+/+/msg", self.on_instr_msg)
 
+    def receiveMsg_ResumeMsg(self, msg, sender):
+        # pylint: disable=invalid-name
+        """Handle resume by doing nothing."""
+        logger.info("%s for %s from %s", msg, self.my_id, sender)
+
     def _add_instr(self, is_id, instr_id, payload: dict) -> None:
         # pylint: disable=too-many-return-statements, too-many-branches
         logger.debug("[add_instr] %s", payload)
