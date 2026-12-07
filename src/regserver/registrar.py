@@ -554,6 +554,18 @@ class Registrar(BaseActor):
                 )
         self.send(sender, RescanAckMsg(Status.OK))
 
+    def receiveMsg_ResumeMsg(self, msg, sender):
+        # pylint: disable=invalid-name
+        """Forward resume notification to child actors that need reinitialization."""
+        logger.info("%s for %s from %s", msg, self.my_id, sender)
+        for actor_id, actor_info in self.actor_dict.items():
+            if actor_info.get("actor_type") not in (ActorType.HOST, ActorType.INSTRUMENT):
+                continue
+            try:
+                self.send(actor_info["address"], msg)
+            except Exception as exception:  # pylint: disable=broad-except
+                logger.warning("Could not forward ResumeMsg to %s: %s", actor_id, exception)
+
     def receiveMsg_ShutdownMsg(self, msg, sender):
         # pylint: disable=invalid-name
         """Forward the ShutdownMsg to all Host Actors."""

@@ -16,6 +16,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 import traceback
 from datetime import datetime, timedelta
 from multiprocessing import (Process, cpu_count, freeze_support,
@@ -28,15 +29,17 @@ from thespian.actors import ActorSystem  # type: ignore
 from thespian.actors import Thespian_ActorStatus
 from thespian.system.messages.status import Thespian_StatusReq  # type: ignore
 
-from regserver.actor_messages import (Frontend, KillMsg, SetupMsg,
-                                      TransportTechnology)
+from regserver.actor_messages import (Frontend, KillMsg, RescanMsg, ResumeMsg,
+                                      SetupMsg, TransportTechnology)
 from regserver.config import (CONFIG_FILE, FRMT, PING_FILE_NAME, actor_config,
                               backend_config, config, frontend_config,
-                              lan_backend_config, rest_frontend_config)
+                              lan_backend_config, power_config,
+                              rest_frontend_config)
 from regserver.logdef import LOGFILENAME, logcfg
 from regserver.logger import logger
 from regserver.modules.backend.mdns.mdns_listener import ZeroconfWatchdog
 from regserver.modules.frontend.modbus.modbus_rtu import ModbusRtu
+from regserver.power import consume_resume, notify_resume
 from regserver.registrar import Registrar
 from regserver.restapi import create_api_app
 from regserver.shutdown import (is_flag_set, kill_processes, set_file_flag,
@@ -83,6 +86,7 @@ class Main:
         set_file_flag(True)
         self.hWaitStop = threading.Event()
         self.hWaitStop.clear()
+        self._resume_recovering = False
 
     def start(self):
         try:
@@ -193,7 +197,7 @@ class Main:
             self.usb_listener_thread.start()
         if TransportTechnology.LAN in backend_config:
             self.lan_backend = ZeroconfWatchdog(
-                self.registrar_actor, lan_backend_config["TYPE"], timeout_seconds=1800
+                self.registrar_actor, lan_backend_config["TYPE"], timeout_seconds=120
             )
             self.lan_backend.start()
         logger.info("The RegServer is up and running now.")
@@ -432,21 +436,113 @@ class Main:
         except Exception:  # pylint: disable=broad-except
             logger.error("Initialization of log file failed.")
 
+    def recover_after_resume(self):
+        """Rebuild volatile state after system resume (Modern Standby / S0)."""
+        if self._resume_recovering:
+            logger.debug("Resume recovery already in progress")
+            return
+        if not power_config.get("RESUME_RECOVERY", True):
+            logger.info("Resume recovery disabled by configuration")
+            return
+        self._resume_recovering = True
+        try:
+            logger.info("Starting post-resume recovery")
+            # Wait for network to come back (DHCP / Wi-Fi may need a moment).
+            deadline = time.monotonic() + 60
+            ip_addr = "127.0.0.1"
+            while time.monotonic() < deadline and is_flag_set()[0]:
+                try:
+                    from regserver.helpers import get_ip
+
+                    ip_addr = get_ip(ipv6=False)
+                except Exception as exception:  # pylint: disable=broad-except
+                    logger.debug("get_ip failed during resume recovery: %s", exception)
+                    ip_addr = "127.0.0.1"
+                if ip_addr != "127.0.0.1":
+                    break
+                sleep(2)
+            logger.info("Post-resume network check: ip=%s", ip_addr)
+
+            if self.lan_backend is not None:
+                logger.info("Restarting Zeroconf listener after resume")
+                try:
+                    if hasattr(self.lan_backend, "trigger_restart"):
+                        self.lan_backend.trigger_restart()
+                    else:
+                        self.lan_backend.restart()
+                except Exception as exception:  # pylint: disable=broad-except
+                    logger.warning("Could not restart Zeroconf listener: %s", exception)
+
+            if self.registrar_actor is not None and self.system is not None:
+                try:
+                    self.system.tell(self.registrar_actor, RescanMsg(host="127.0.0.1"))
+                except Exception as exception:  # pylint: disable=broad-except
+                    logger.warning(
+                        "Could not trigger post-resume rescan: %s", exception
+                    )
+                try:
+                    self.system.tell(self.registrar_actor, RescanMsg())
+                except Exception as exception:  # pylint: disable=broad-except
+                    logger.debug(
+                        "Could not trigger full post-resume rescan: %s", exception
+                    )
+
+            if self.modbus_rtu is not None:
+                logger.info("Reinitializing Modbus RTU frontend after resume")
+                try:
+                    self.modbus_rtu.stop()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+                try:
+                    self.modbus_rtu.start()
+                except Exception as exception:  # pylint: disable=broad-except
+                    logger.warning(
+                        "Could not restart Modbus RTU after resume: %s", exception
+                    )
+
+            logger.info("Post-resume recovery finished")
+        finally:
+            self._resume_recovering = False
+
     def main(self):
         """Main function of the Registration Server"""
         self.start()
         logger.debug("Starting the main loop")
         wait_some_time = False
         interval = actor_config["OUTER_WATCHDOG_INTERVAL"]
-        last_trial = datetime.now()
+        last_trial = time.monotonic()
         registrar_is_down = False
+        last_loop = time.monotonic()
+        resume_threshold = float(power_config.get("RESUME_DETECTION_THRESHOLD", 60))
         while is_flag_set()[0]:
-            before = datetime.now()
-            if (before - last_trial).total_seconds() > interval:
+            now = time.monotonic()
+            gap = now - last_loop
+            if gap > resume_threshold:
+                logger.info(
+                    "Detected time jump of %.1f s (possible suspend/resume). "
+                    "Starting recovery instead of emergency shutdown.",
+                    gap,
+                )
+                notify_resume(float(power_config.get("RESUME_GRACE_PERIOD", 300)))
+            last_loop = now
+
+            if consume_resume():
+                if self.registrar_actor is not None and self.system is not None:
+                    try:
+                        self.system.tell(self.registrar_actor, ResumeMsg())
+                    except Exception as exception:  # pylint: disable=broad-except
+                        logger.warning(
+                            "Could not forward ResumeMsg to registrar: %s", exception
+                        )
+                self.recover_after_resume()
+                # Give actors time to settle before watchdog judgement.
+                last_trial = time.monotonic()
+
+            if (now - last_trial) > interval:
                 registrar_is_down = not self.outer_watchdog(
                     number_of_trials=actor_config["OUTER_WATCHDOG_TRIALS"],
                 )
-                last_trial = before
+                last_trial = time.monotonic()
             else:
                 registrar_is_down = False
             if registrar_is_down:
@@ -455,13 +551,6 @@ class Main:
                 )
                 system_shutdown()
             sleep(1)
-            after = datetime.now()
-            # The following 4 lines are a backup solution for the case that the Windows
-            # event handling in regserver-service.py fails.
-            if (after - before).total_seconds() > 60:
-                logger.info("Wakeup from suspension.")
-                wait_some_time = True
-                system_shutdown()
         if is_flag_set()[2]:
             self.fast_shutdown()
         else:

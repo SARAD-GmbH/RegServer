@@ -22,6 +22,7 @@ from typing import override
 from regserver.actor_messages import InstrAddedMsg, InstrRemovedMsg
 from regserver.logger import logger
 from regserver.modules.backend.usb.base_listener import BaseListener
+from regserver.power import notify_resume
 from thespian.actors import ActorSystem  # type: ignore
 
 
@@ -139,13 +140,29 @@ class UsbListener(BaseListener):
 
     def _on_message(self, _hwnd: int, msg: int, wparam: int, _lparam: int):
         if msg == win32con.WM_DEVICECHANGE:
-            event, description = self.WM_DEVICECHANGE_EVENTS[wparam]
+            event, description = self.WM_DEVICECHANGE_EVENTS.get(
+                wparam, (f"UNKNOWN_{hex(wparam)}", "Unknown device-change event")
+            )
             logger.debug("Received message: %s = %s", event, description)
-            if event in ("DBT_DEVICEARRIVAL", "DBT_DEVICEREMOVECOMPLETE"):
-                if event in "DBT_DEVICEARRIVAL":
-                    ActorSystem().tell(self.cluster_actor, InstrAddedMsg())
-                    return 0
-                if event in "DBT_DEVICEREMOVECOMPLETE":
-                    ActorSystem().tell(self.cluster_actor, InstrRemovedMsg())
+            if event in ("DBT_DEVICEARRIVAL", "DBT_DEVICEREMOVECOMPLETE", "DBT_DEVNODES_CHANGED"):
+                ActorSystem().tell(self.cluster_actor, InstrAddedMsg())
             return 0
+        if msg == win32con.WM_POWERBROADCAST:
+            PBT_APMSUSPEND = 0x0004
+            PBT_APMRESUMESUSPEND = 0x0007
+            PBT_APMRESUMEAUTOMATIC = 0x0012
+            PBT_APMRESUMECRITICAL = 0x0006
+            if wparam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMRESUMECRITICAL):
+                logger.info("WM_POWERBROADCAST resume event received (wparam=%s)", hex(wparam))
+                notify_resume()
+                # Trigger a rescan because USB/serial devices may have been re-enumerated.
+                try:
+                    ActorSystem().tell(self.cluster_actor, InstrAddedMsg())
+                except Exception as exception:  # pylint: disable=broad-except
+                    logger.warning("Could not trigger post-resume USB rescan: %s", exception)
+            elif wparam == PBT_APMSUSPEND:
+                logger.info("WM_POWERBROADCAST suspend event received")
+            else:
+                logger.debug("WM_POWERBROADCAST event wparam=%s lparam=%s", hex(wparam), _lparam)
+            return True
         return 0

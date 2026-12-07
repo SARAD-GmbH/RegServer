@@ -17,7 +17,7 @@ from typing import override
 from regserver.actor_messages import (ActorType, HostInfoMsg, HostObj, KillMsg,
                                       ReturnLocalPortsMsg, ReturnLoopPortsMsg,
                                       ReturnNativePortsMsg, ReturnUsbPortsMsg,
-                                      SetupComActorMsg, TransportTechnology)
+                                      ResumeMsg, SetupComActorMsg, TransportTechnology)
 from regserver.base_actor import BaseActor
 from regserver.config import config, local_backend_config, rs485_backend_config
 from regserver.helpers import get_is_id
@@ -288,6 +288,13 @@ class ClusterActor(BaseActor):
         if (msg.host is None) or (msg.host == "127.0.0.1"):
             self._rescan()
             self._update()
+
+    def receiveMsg_ResumeMsg(self, msg, sender):
+        # pylint: disable=invalid-name
+        """Handle host resume by forcing a full local rescan."""
+        logger.info("%s for %s from %s", msg, self.my_id, sender)
+        self._rescan()
+        self._update()
 
     def receiveMsg_ShutdownMsg(self, msg, sender):
         # pylint: disable=invalid-name

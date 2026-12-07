@@ -80,6 +80,24 @@ During the installation ``setup-rss.bat`` will:
 - start the Windows service,
 - set all required firewall rules by calling the *PowerShell* script ``add-firewall-rule.ps1``.
 
+
+Modern Standby (S0 Low Power Idle)
+----------------------------------
+
+On Windows 11 systems using Modern Standby, the service can remain active while
+the system enters low-power idle states. The RegServer therefore detects resume
+events (service power notifications and monotonic clock jumps), suppresses
+emergency shutdowns during a configurable grace period (default: 300 s), and
+triggers recovery (USB/serial rescan and mDNS restart).
+
+For diagnosis on affected systems use::
+
+   powercfg /a
+   powercfg /sleepstudy
+   powercfg /systemsleepdiagnostics
+
+The relevant configuration keys are in ``config.toml`` section ``[power]``.
+
 ====================================
 Setup of Systemd service under Linux
 ====================================

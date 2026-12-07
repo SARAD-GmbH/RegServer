@@ -712,6 +712,14 @@ class RescanAckMsg:
 
 
 @dataclass
+class ResumeMsg:
+    """Notify actors that the host resumed from suspend/standby.
+
+    Used to rebuild volatile network/serial state after Modern Standby (S0).
+    """
+
+
+@dataclass
 class ShutdownMsg:
     """Request to shut down the Regserver on a given host for a restart.
 

@@ -19,6 +19,7 @@ from regserver.actor_messages import KillMsg, SetupLanDeviceMsg
 from regserver.config import lan_backend_config
 from regserver.helpers import get_actor, get_ip, sarad_protocol, short_id
 from regserver.logger import logger
+from regserver.power import in_grace_period
 from regserver.shutdown import is_flag_set, system_shutdown
 from sarad.global_helpers import decode_instr_id  # type: ignore
 from thespian.actors import ActorSystem  # type: ignore
@@ -180,11 +181,14 @@ class MdnsListener(ServiceListener):
                     interfaces=[get_ip(ipv6=False), "127.0.0.1"],
                 )
                 self.browser = ServiceBrowser(self.zeroconf, service_type, self)
-            except (OSError, BadTypeInNameException, NonUniqueNameException):
+            except (OSError, BadTypeInNameException, NonUniqueNameException) as exception:
                 logger.critical(
-                    "An error occurred while initializing the ServiceBrowser."
+                    "An error occurred while initializing the ServiceBrowser: %s", exception
                 )
-                system_shutdown()
+                if not in_grace_period():
+                    system_shutdown()
+                else:
+                    logger.warning("Deferring Zeroconf shutdown during resume grace period")
         self._update_activity()
 
     def add_service(self, zc: Zeroconf, type_: str, name: str) -> None:
@@ -264,7 +268,7 @@ class MdnsListener(ServiceListener):
 class ZeroconfWatchdog:
     """Watchdog for threaded Zeroconf Listener"""
 
-    def __init__(self, registrar_actor, service_type: str, timeout_seconds: int = 60):
+    def __init__(self, registrar_actor, service_type: str, timeout_seconds: int = 120):
         self.service_type = service_type
         self.timeout = timeout_seconds
         self.listener = None
@@ -289,6 +293,11 @@ class ZeroconfWatchdog:
         """Restart the Zeroconf Listener after cleanup"""
         self._cleanup()
         self._bootstrap_zeroconf()
+
+    def trigger_restart(self):
+        """Public restart trigger used after system resume."""
+        logger.info("Trigger Zeroconf listener restart after resume")
+        self.restart()
 
     def _bootstrap_zeroconf(self):
         logger.debug("Start Zeroconf listener...")

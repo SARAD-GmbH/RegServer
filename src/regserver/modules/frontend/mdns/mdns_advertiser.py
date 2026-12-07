@@ -15,11 +15,12 @@ import socket
 import time
 from typing import override
 
-from regserver.actor_messages import OnlineStatusMsg
+from regserver.actor_messages import OnlineStatusMsg, ResumeMsg
 from regserver.base_actor import BaseActor
 from regserver.config import lan_frontend_config, rest_frontend_config
 from regserver.helpers import get_hostname, get_ip, short_id
 from regserver.logger import logger
+from regserver.power import in_grace_period
 from regserver.shutdown import is_flag_set, system_shutdown
 from zeroconf import ServiceInfo, Zeroconf
 from zeroconf._exceptions import (EventLoopBlocked, NonUniqueNameException,
@@ -139,7 +140,10 @@ class MdnsAdvertiserActor(BaseActor):
             logger.critical(
                 "Exception in register_service of %s: %s", self.my_id, exception
             )
-            system_shutdown()
+            if not in_grace_period():
+                system_shutdown()
+            else:
+                logger.warning("Deferring shutdown for %s during resume grace period", self.my_id)
         except NonUniqueNameException:
             logger.error(
                 "%s %s in register_service",
@@ -197,3 +201,25 @@ class MdnsAdvertiserActor(BaseActor):
                 self.my_id,
                 self.service,
             )
+
+    def receiveMsg_ResumeMsg(self, msg, sender):
+        # pylint: disable=invalid-name
+        """Re-register mDNS service after system resume (IP/interface may change)."""
+        logger.info("%s for %s from %s", msg, self.my_id, sender)
+        try:
+            old_zeroconf = self.zeroconf
+            self.virgin = True
+            self.my_ip = get_ip(ipv6=False)
+            self.zeroconf = Zeroconf(
+                ip_version=lan_frontend_config["IP_VERSION"],
+                interfaces=[self.my_ip, "127.0.0.1"],
+            )
+            if old_zeroconf is not None:
+                try:
+                    old_zeroconf.close()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+            if self.service_name:
+                self.__start_advertising()
+        except Exception as exception:  # pylint: disable=broad-except
+            logger.warning("Could not refresh mDNS advertiser after resume: %s", exception)

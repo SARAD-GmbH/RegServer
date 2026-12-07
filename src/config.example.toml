@@ -585,3 +585,23 @@
 #sensor = 1
 #measurand = 0
 #interval = 600
+
+## Configuration for system suspend/resume handling (Windows Modern Standby / S0)
+[power]
+### Key: resume_grace_period
+## Time in seconds after a detected resume during which emergency shutdowns are
+## suppressed to allow network/USB recovery.
+### Default: 300
+#resume_grace_period = 300
+
+### Key: resume_detection_threshold
+## A monotonic time jump larger than this threshold is interpreted as suspend/
+## resume and triggers recovery.
+### Default: 60
+#resume_detection_threshold = 60
+
+### Key: resume_recovery
+## If true, the service tries to recover in place after resume (rescan USB,
+## restart mDNS, refresh network state) instead of terminating itself.
+### Default: true
+#resume_recovery = true

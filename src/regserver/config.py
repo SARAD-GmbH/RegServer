@@ -676,3 +676,23 @@ else:
 
 # Configuration of Monitoring Mode
 monitoring_config = cust_dict.get("monitoring", {})
+
+# Configuration of power / resume handling (Modern Standby, S0 Low Power Idle)
+DEFAULT_RESUME_GRACE_PERIOD = 300  # seconds
+DEFAULT_RESUME_DETECTION_THRESHOLD = 60  # seconds
+DEFAULT_RESUME_RECOVERY = True
+power_config = {
+    "RESUME_GRACE_PERIOD": int(
+        cust_dict.get("power", {}).get(
+            "resume_grace_period", DEFAULT_RESUME_GRACE_PERIOD
+        )
+    ),
+    "RESUME_DETECTION_THRESHOLD": int(
+        cust_dict.get("power", {}).get(
+            "resume_detection_threshold", DEFAULT_RESUME_DETECTION_THRESHOLD
+        )
+    ),
+    "RESUME_RECOVERY": bool(
+        cust_dict.get("power", {}).get("resume_recovery", DEFAULT_RESUME_RECOVERY)
+    ),
+}

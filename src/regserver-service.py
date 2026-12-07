@@ -21,6 +21,7 @@ import win32service
 import win32serviceutil
 
 import regserver.main
+from regserver.power import notify_resume
 from regserver.shutdown import system_shutdown
 from regserver.version import VERSION
 
@@ -51,6 +52,7 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         """Override the base class so we can accept additional events."""
         rc = win32serviceutil.ServiceFramework.GetAcceptedControls(self)
         rc = rc | win32service.SERVICE_ACCEPT_PRESHUTDOWN
+        rc = rc | win32service.SERVICE_ACCEPT_POWEREVENT
         return rc
 
     def service_shutdown(self, with_error, fast):
@@ -63,14 +65,33 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
 
     def SvcOtherEx(self, control, event_type, data):
         """All extra events are sent via SvcOtherEx (SvcOther remains as a
-        function taking only the first args for backwards compat) This is only
-        showing a few of the extra events - see the MSDN docs for "HandlerEx
-        callback" for more info.
+        function taking only the first args for backwards compat).
 
+        Power events are logged and used as resume hints only. Actual recovery is
+        handled by the application main loop to survive Modern Standby (S0).
         """
+        SERVICE_CONTROL_POWEREVENT = 0x0000000D
+        PBT_APMSUSPEND = 0x0004
+        PBT_APMRESUMESUSPEND = 0x0007
+        PBT_APMRESUMEAUTOMATIC = 0x0012
         if control == win32service.SERVICE_CONTROL_PRESHUTDOWN:
             servicemanager.LogInfoMsg("Preshutdown event: Trying to shutdown service")
             self.service_shutdown(with_error=False, fast=False)
+        elif control == SERVICE_CONTROL_POWEREVENT:
+            servicemanager.LogInfoMsg(
+                f"Power event: control={control}, type={event_type}, data={data}"
+            )
+            if event_type in (PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC):
+                notify_resume()
+                servicemanager.LogInfoMsg(
+                    "Resume power event received; recovery delegated to main loop"
+                )
+            elif event_type == PBT_APMSUSPEND:
+                servicemanager.LogInfoMsg("Suspend power event received")
+        else:
+            servicemanager.LogInfoMsg(
+                f"Other service control event: control={control}, type={event_type}"
+            )
 
     def SvcStop(self):
         """Function that will be performed on 'service stop'.
@@ -90,6 +111,7 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         self.worker_thread.start()
         win32event.WaitForSingleObject(self.hWaitStop, win32event.INFINITE)
         self.worker_thread.join(timeout=10)
+        servicemanager.LogInfoMsg("SARAD Registration Server service run loop ended")
 
 
 def main():

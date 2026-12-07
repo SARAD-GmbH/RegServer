@@ -14,7 +14,7 @@ Author
 
 from typing import override
 
-from regserver.actor_messages import (ActorType, KillMsg,
+from regserver.actor_messages import (ActorType, KillMsg, ResumeMsg,
                                       SetupMdnsAdvertiserActorMsg)
 from regserver.base_actor import BaseActor
 from regserver.config import lan_frontend_config
@@ -87,3 +87,22 @@ class MdnsSchedulerActor(BaseActor):
             )
         except KeyError:
             logger.warning("%s doesn't exist.", self._advertiser(device_id))
+
+    def receiveMsg_ResumeMsg(self, msg, sender):
+        # pylint: disable=invalid-name
+        """Recreate all mDNS advertisers after system resume.
+
+        Network interfaces/IPs may have changed during Modern Standby.
+        """
+        logger.info("%s for %s from %s", msg, self.my_id, sender)
+        active_devices = list(self._active_device_actors(self.actor_dict).keys())
+        # Kill existing advertisers first; they will be recreated from actor_dict.
+        for actor_id in list(self.child_actors.keys()):
+            if actor_id.startswith("advertiser-"):
+                try:
+                    self.send(self.child_actors[actor_id]["actor_address"], KillMsg())
+                except Exception as exception:  # pylint: disable=broad-except
+                    logger.warning("Could not kill %s during resume: %s", actor_id, exception)
+        for device_id in active_devices:
+            if transport_technology(device_id) in lan_frontend_config["GATEWAY"]:
+                self._create_instrument(device_id)
