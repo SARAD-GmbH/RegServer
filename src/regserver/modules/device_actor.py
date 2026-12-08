@@ -728,14 +728,12 @@ class DeviceBaseActor(BaseActor):
                 self._send_reservation_status_msg(requester)
                 logger.debug("_send_reservation_status_msg case C")
             return
-        self.return_message = ReservationStatusMsg(
-            self.instr_id, success, self.device_status
-        )
         if success in [
             Status.BUSY_TIMEOUT,
             Status.NOT_FOUND,
             Status.IS_NOT_FOUND,
             Status.ERROR,
+            Status.OCCUPIED,
         ]:
             logger.error(
                 "Reservation of %s failed with %s.",

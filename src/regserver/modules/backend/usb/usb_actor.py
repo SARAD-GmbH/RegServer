@@ -466,6 +466,15 @@ class UsbActor(DeviceBaseActor):
             success: AckMsg = self._set_rtc()
         else:
             self._set_rtc_pending = True
+            reservation = {
+                "Active": True,
+                "App": "set_rtc",
+                "Host": "localhost",
+                "User": "self",
+                "Timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            self._update_reservation_status(reservation)
+            self._publish_status_change()
             wait = 60 - datetime.now().time().second
             self.wakeupAfter(timedelta(seconds=wait), "set_rtc")
             success = AckMsg(
@@ -508,6 +517,15 @@ class UsbActor(DeviceBaseActor):
                     "Permanent error %s in set RTC on %s", success.status, self.my_id
                 )
         self.instrument.release_instrument()
+        reservation = {
+            "Active": False,
+            "App": "set_rtc",
+            "Host": "localhost",
+            "User": "self",
+            "Timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        self._update_reservation_status(reservation)
+        self._publish_status_change()
         self._set_rtc_pending = False
         return success
 
