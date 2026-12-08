@@ -8,6 +8,7 @@ Date: Mon, 7 October 2026 08:00:00 +0200
 - Cleaner shutdown handling.
 - Fix startup circle on some computers.
 - Fix stopped service after installation.
+- Show instrument as `reserved` during RTC setup.
 
 ## Features
 - Support for restricted access (user administration) feature of DACM-32 instruments.
