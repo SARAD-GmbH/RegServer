@@ -149,7 +149,7 @@ class MdnsListener(ServiceListener):
         """
         Initialize an mdns Listener for a specific device group
         """
-        logger.info("Init mDNS listener")
+        logger.debug("Init mDNS listener")
         self.registrar = registrar_actor
         self.zeroconf = None
         self.browser = None
@@ -274,7 +274,7 @@ class MdnsListener(ServiceListener):
             self.browser.cancel()
         if self.zeroconf is not None:
             self.zeroconf.close()
-        logger.info("Zeroconf listener closed")
+        logger.debug("Zeroconf listener closed")
 
     def get_last_activity(self) -> float:
         """Return the timestamp of last activity"""
@@ -360,7 +360,7 @@ class ZeroconfWatchdog:
             time_since_last_activity = time.time() - self.listener.get_last_activity()
             # Wenn das Timeout überschritten wurde, starten wir neu
             if time_since_last_activity > self.timeout:
-                logger.warning(
+                logger.debug(
                     "Zeroconf watchdog: No activity since %s s! Restart listener...",
                     int(time_since_last_activity),
                 )
