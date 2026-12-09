@@ -578,12 +578,14 @@ class ReserveDeviceMsg:
 
 @dataclass
 class ReservationStatusMsg:
-    """Message to inform the REST API about the result of the ReserveDeviceMsg.
+    """Message to inform the REST API about the result of the ReserveDeviceMsg
+    and FreeDeviceMsg.
 
     Args:
         instr_id (str): instrument id
         status: either OK, OK_SKIPPED or OCCUPIED
         device_status (dict): Dictionary with status information of the instrument.
+
     """
 
     instr_id: str

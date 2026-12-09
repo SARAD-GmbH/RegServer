@@ -522,7 +522,7 @@ def send_reserve_message(
     return reserve_return
 
 
-def send_free_message(device_id, registrar_actor) -> Status:
+def send_free_message(device_id, registrar_actor) -> ReservationStatusMsg:
     """Send a free message to the Device Actor associated with the device_id
     and give back the status.
 
@@ -530,14 +530,16 @@ def send_free_message(device_id, registrar_actor) -> Status:
         device_id: device_id of the device that shall be reserved
         registrar_actor: Actor address of the Registrar Actor
 
-    Returns: Success status
+    Returns: ReservationStatusMsg
     """
     logger.debug("Before FREE operation")
     device_state = get_device_status(registrar_actor, device_id)
     if (device_state == {}) or (
         device_actor := get_actor(registrar_actor, device_id)
     ) is None:
-        return Status.NOT_FOUND
+        return ReservationStatusMsg(
+            instr_id=instr_id, status=Status.NOT_FOUND, device_status={}
+        )
     logger.debug("Ask %s to FREE...", device_id)
     with ActorSystem().private() as free_dev:
         try:
@@ -550,19 +552,21 @@ def send_free_message(device_id, registrar_actor) -> Status:
             logger.error(exception)
             free_return = None
     if free_return is None:
+        instr_id = short_id(device_id)
         device_actor = get_actor(registrar_actor, device_id)
         if device_actor is None:
-            return Status.NOT_FOUND
-        return Status.CRITICAL
+            return ReservationStatusMsg(
+                instr_id=instr_id, status=Status.NOT_FOUND, device_status={}
+            )
+        return ReservationStatusMsg(
+            instr_id=instr_id, status=Status.CRITICAL, device_status={}
+        )
     reply_is_corrupted = check_msg(free_return, ReservationStatusMsg)
     if reply_is_corrupted:
-        return reply_is_corrupted
-    if free_return.status in [
-        Status.RESERVE_PENDING,
-        Status.FREE_PENDING,
-    ]:
-        return Status.NOT_FOUND
-    return free_return.status
+        return ReservationStatusMsg(
+            instr_id=instr_id, status=Status.CRITICAL, device_status={}
+        )
+    return free_return
 
 
 def get_ip(ipv6=False):

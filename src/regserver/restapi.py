@@ -532,11 +532,11 @@ def create_api_app(actor_system, registrar):
             if registrar is None:
                 status = Status.CRITICAL
             else:
-                is_status = send_free_message(device_id, registrar)
-                if is_status == Status.CRITICAL:
+                reservation_status_msg = send_free_message(device_id, registrar)
+                if reservation_status_msg.status == Status.CRITICAL:
                     status = Status.IS_NOT_FOUND
                 else:
-                    status = is_status
+                    status = reservation_status_msg.status
             if status == Status.CRITICAL:
                 return {
                     "Error code": status.value,
@@ -544,23 +544,10 @@ def create_api_app(actor_system, registrar):
                     "Notification": "Registration Server going down for restart.",
                     "Requester": "Emergency shutdown",
                 }
-            if status in (
-                Status.OK,
-                Status.OK_SKIPPED,
-                Status.OK_UPDATED,
-                Status.OCCUPIED,
-            ):
-                device_status = get_device_status_from_registrar(registrar, device_id)
-                logger.debug("After FREE registrar said: %s", device_status)
-                return {
-                    "Error code": status.value,
-                    "Error": str(status),
-                    device_id: device_status,
-                }
             return {
                 "Error code": status.value,
                 "Error": str(status),
-                device_id: {},
+                device_id: reservation_status_msg.device_status,
             }
 
     @hosts_ns.route("/", endpoint="hosts")
@@ -1029,11 +1016,11 @@ def create_api_app(actor_system, registrar):
                 status = Status.CRITICAL
             else:
                 device_id = get_device_id(registrar, instr_id)
-                is_status = send_free_message(device_id, registrar)
-                if is_status == Status.CRITICAL:
+                reservation_status_msg = send_free_message(device_id, registrar)
+                if reservation_status_msg.status == Status.CRITICAL:
                     status = Status.IS_NOT_FOUND
                 else:
-                    status = is_status
+                    status = reservation_status_msg.status
             if status == Status.CRITICAL:
                 return {
                     "Error code": status.value,
@@ -1041,23 +1028,10 @@ def create_api_app(actor_system, registrar):
                     "Notification": "Registration Server going down for restart.",
                     "Requester": "Emergency shutdown",
                 }
-            if status in (
-                Status.OK,
-                Status.OK_SKIPPED,
-                Status.OK_UPDATED,
-                Status.OCCUPIED,
-            ):
-                device_status = get_instr_status_from_registrar(registrar, instr_id)
-                logger.debug("After FREE registrar said: %s", device_status)
-                return {
-                    "Error code": status.value,
-                    "Error": str(status),
-                    instr_id: device_status,
-                }
             return {
                 "Error code": status.value,
                 "Error": str(status),
-                instr_id: {},
+                instr_id: reservation_status_msg.device_status,
             }
 
     @values_ns.route("/<string:device_id>", endpoint="values")
