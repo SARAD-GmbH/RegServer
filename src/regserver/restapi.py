@@ -36,9 +36,9 @@ from regserver.helpers import (check_msg, get_actor, get_device_id,
                                get_device_status,
                                get_device_status_from_registrar,
                                get_device_statuses, get_hosts,
-                               get_instr_status_from_registrar,
-                               send_free_message, send_reserve_message,
-                               short_id, transport_technology)
+                               get_instr_status_from_registrar, send_free_msg,
+                               send_reserve_msg, short_id,
+                               transport_technology)
 from regserver.logdef import LOGFILENAME
 from regserver.logger import logger  # type: ignore
 from regserver.shutdown import system_shutdown
@@ -475,7 +475,7 @@ def create_api_app(actor_system, registrar):
                 logger.error("Requested service not supported by actor system.")
                 status = Status.NOT_SUPPORTED
             else:
-                reservation_status_msg = send_reserve_message(
+                reservation_status_msg = send_reserve_msg(
                     short_id(device_id),
                     registrar,
                     who,
@@ -532,7 +532,8 @@ def create_api_app(actor_system, registrar):
             if registrar is None:
                 status = Status.CRITICAL
             else:
-                reservation_status_msg = send_free_message(device_id, registrar)
+                instr_id = short_id(device_id)
+                reservation_status_msg = send_free_msg(instr_id, registrar)
                 if reservation_status_msg.status == Status.CRITICAL:
                     status = Status.IS_NOT_FOUND
                 else:
@@ -959,7 +960,7 @@ def create_api_app(actor_system, registrar):
                 logger.error("Requested service not supported by actor system.")
                 status = Status.NOT_SUPPORTED
             else:
-                reservation_status_msg = send_reserve_message(
+                reservation_status_msg = send_reserve_msg(
                     instr_id,
                     registrar,
                     who,
@@ -1015,8 +1016,7 @@ def create_api_app(actor_system, registrar):
             if registrar is None:
                 status = Status.CRITICAL
             else:
-                device_id = get_device_id(registrar, instr_id)
-                reservation_status_msg = send_free_message(device_id, registrar)
+                reservation_status_msg = send_free_msg(instr_id, registrar)
                 if reservation_status_msg.status == Status.CRITICAL:
                     status = Status.IS_NOT_FOUND
                 else:

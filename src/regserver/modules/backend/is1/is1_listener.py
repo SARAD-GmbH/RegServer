@@ -20,7 +20,7 @@ from regserver.actor_messages import (ActorType, HostInfoMsg, HostObj,
                                       SetupUsbActorMsg, TransportTechnology)
 from regserver.base_actor import BaseActor
 from regserver.config import CONFIG_FILE, is1_backend_config
-from regserver.helpers import check_message, get_ip, make_command_msg
+from regserver.helpers import check_msg, get_ip, make_command_msg
 from regserver.hostname_functions import get_fqdn_from_pqdn
 from regserver.logger import logger
 from regserver.modules.backend.usb.usb_actor import UsbActor
@@ -304,7 +304,7 @@ class Is1Listener(BaseActor):
                 logger.error("%s. IS1 closed or disconnected.", exception)
                 return result
             client_socket.shutdown(socket.SHUT_WR)
-            return check_message(reply, multiframe=False)
+            return check_msg(reply, multiframe=False)
 
     def _scan_one_is(self, address: Is1Address):
         cmd_msg = make_command_msg(self.GET_FIRST_COM)

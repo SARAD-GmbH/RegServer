@@ -56,7 +56,7 @@ def make_command_msg(cmd_data: list[bytes]) -> bytes:
     return output
 
 
-def check_message(answer: bytes, multiframe: bool):
+def check_msg(answer: bytes, multiframe: bool):
     """Returns a dictionary of:
     is_valid: True if answer is valid, False otherwise
     is_control_message: True if control message
@@ -463,7 +463,7 @@ def check_msg(return_message, message_object_type):
     return False
 
 
-def send_reserve_message(
+def send_reserve_msg(
     instr_id, registrar_actor, who, create_redirector
 ) -> ReservationStatusMsg:
     """Send a reserve message to the Device Actor associated with instr_id
@@ -522,25 +522,25 @@ def send_reserve_message(
     return reserve_return
 
 
-def send_free_message(device_id, registrar_actor) -> ReservationStatusMsg:
-    """Send a free message to the Device Actor associated with the device_id
+def send_free_msg(instr_id, registrar_actor) -> ReservationStatusMsg:
+    """Send a free message to the Device Actor associated with the instr_id
     and give back the status.
 
     Args:
-        device_id: device_id of the device that shall be reserved
+        instr_id: instr_id of the device that shall be reserved
         registrar_actor: Actor address of the Registrar Actor
 
     Returns: ReservationStatusMsg
     """
     logger.debug("Before FREE operation")
-    device_state = get_device_status(registrar_actor, device_id)
-    if (device_state == {}) or (
-        device_actor := get_actor(registrar_actor, device_id)
-    ) is None:
+    device_actor = get_instr_id_actor_dict(registrar_actor)[instr_id]
+    if device_actor is None:
         return ReservationStatusMsg(
-            instr_id=instr_id, status=Status.NOT_FOUND, device_status={}
+            instr_id=instr_id,
+            status=Status.NOT_FOUND,
+            device_status={},
         )
-    logger.debug("Ask %s to FREE...", device_id)
+    logger.debug("Ask %s to FREE...", instr_id)
     with ActorSystem().private() as free_dev:
         try:
             free_return = free_dev.ask(
@@ -552,12 +552,6 @@ def send_free_message(device_id, registrar_actor) -> ReservationStatusMsg:
             logger.error(exception)
             free_return = None
     if free_return is None:
-        instr_id = short_id(device_id)
-        device_actor = get_actor(registrar_actor, device_id)
-        if device_actor is None:
-            return ReservationStatusMsg(
-                instr_id=instr_id, status=Status.NOT_FOUND, device_status={}
-            )
         return ReservationStatusMsg(
             instr_id=instr_id, status=Status.CRITICAL, device_status={}
         )
