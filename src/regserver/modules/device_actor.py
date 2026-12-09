@@ -235,7 +235,11 @@ class DeviceBaseActor(BaseActor):
                 and current_app == requested_app
                 and current_host == requested_host
             ):
-                reply_status = Status.OK_UPDATED
+                if reservation.get("IP", "") and reservation.get("Port", ""):
+                    reply_status = Status.OK_UPDATED
+                else:
+                    self._handle_reserve_reply_from_is(Status.OK_UPDATED, sender)
+                    return
             else:
                 reply_status = Status.OCCUPIED
             self.return_message = ReservationStatusMsg(
