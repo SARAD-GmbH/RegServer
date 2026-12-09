@@ -1,20 +1,22 @@
 # RegServer 2.5.18
-Date: Mon, 7 October 2026 08:00:00 +0200
+Date: Wed, 9 October 2026 10:20:00 +0200
 
 ## Fixed bugs
-- Modern Suspend (S0 Low Power Idle) should now be handled by in-place recovery
-  (suspend detection, watchdog suppression, resume detection, grace period,
-  USB/mDNS rescan).
+- Modern Suspend (S0 Low Power Idle) should now be handled by in-place
+  recovery (suspend detection, watchdog suppression, resume detection, grace
+  period, USB/mDNS rescan).
 - Cleaner shutdown handling.
 - Fix startup circle on some computers.
 - Fix stopped service after installation.
-- Show instrument as `reserved` during RTC setup.
+- Fix "API error" sometimes shown in applications after performing the Free
+  operation.
 
 ## Features
 - Support for restricted access (user administration) feature of DACM-32 instruments.
 
 ## Improvements
-- Faster device detection under Windows.
+- Show instrument as `reserved` during RTC setup.
+- Faster device identification under Windows.
 - Reduction of MQTT traffic.
 - Use Python > 3.13.
 
