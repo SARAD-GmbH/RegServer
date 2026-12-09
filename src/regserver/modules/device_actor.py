@@ -30,7 +30,7 @@ from regserver.logger import logger
 from regserver.redirect_actor import RedirectorActor
 from thespian.actors import Actor, ActorSystem  # type: ignore
 
-REQUEST_TIMEOUT = timedelta(seconds=20)  # Timeout for all backend requests
+REQUEST_TIMEOUT = timedelta(seconds=19)  # Timeout for all backend requests
 
 
 @dataclass

@@ -477,7 +477,7 @@ def send_reserve_msg(
 
     Returns: Success status
     """
-    device_actor = get_instr_id_actor_dict(registrar_actor)[instr_id]
+    device_actor = get_instr_id_actor_dict(registrar_actor).get(instr_id, None)
     if device_actor is None:
         return ReservationStatusMsg(
             instr_id=instr_id,
@@ -533,7 +533,7 @@ def send_free_msg(instr_id, registrar_actor) -> ReservationStatusMsg:
     Returns: ReservationStatusMsg
     """
     logger.debug("Before FREE operation")
-    device_actor = get_instr_id_actor_dict(registrar_actor)[instr_id]
+    device_actor = get_instr_id_actor_dict(registrar_actor).get(instr_id, None)
     if device_actor is None:
         return ReservationStatusMsg(
             instr_id=instr_id,

@@ -80,7 +80,8 @@ class Status(Enum):
             15: "The end point was not found in the REST API of the remote side.",
             16: "This operation is not supported by the system.",
             17: "Monitoring mode failed. MQTT failure.",
-            18: "The operation timed out. The instrument was to busy with other requests.",
+            18: "The operation timed out. "
+            + "The instrument might be offline or to busy with other requests.",
             19: "Port does not exist.",
             20: "OK, updated",
             34: "Error when subscribing to an MQTT topic",
