@@ -19,7 +19,11 @@ Date: Wed, 9 October 2026 10:20:00 +0200
 - Faster device identification under Windows.
 - Reduction of MQTT traffic.
 - Use Python > 3.13.
-
+- Better behaviour with remote devices that are connected via MQTT and that
+  are configured with long KeepAlive interval. Such devices may remain in the
+  instrument list even though they have been offline for a long time. The app's
+  behavior should still be consistent, and any error messages that appear
+  should be meaningful.
 
 # RegServer 2.5.17
 Date: Mon, 26 October 2026 16:11:00 +0200
