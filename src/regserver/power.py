@@ -33,6 +33,7 @@ _DEFAULT_GRACE_PERIOD = 300  # seconds
 _lock = threading.Lock()
 _resume_event = threading.Event()
 _cached_boot_time: float | None = None
+_boot_state_ignored_logged = False
 
 
 def _power_config() -> dict:
@@ -102,7 +103,10 @@ def _read_state() -> dict:
     boot = _boot_time()
     if boot and stored_boot and abs(boot - stored_boot) > 5:
         # State belongs to a previous boot. Ignore it.
-        logger.info("Ignoring power state from previous boot")
+        global _boot_state_ignored_logged
+        if not _boot_state_ignored_logged:
+            logger.info("Ignoring power state from previous boot")
+            _boot_state_ignored_logged = True
         return _default_state()
     return state
 

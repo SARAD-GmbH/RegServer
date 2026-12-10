@@ -8,12 +8,14 @@
     | Michael Strey <strey@sarad.de>
 """
 
+import ctypes
 import multiprocessing
 import os
 import signal
 import socket
 import sys
 import threading
+from ctypes import wintypes
 
 import servicemanager
 import win32event
@@ -25,6 +27,44 @@ from regserver.config import power_config
 from regserver.power import begin_suspend, notify_resume
 from regserver.shutdown import system_shutdown
 from regserver.version import VERSION
+
+WM_POWERBROADCAST = 0x0218
+WM_QUIT = 0x0012
+PBT_APMSUSPEND = 0x0004
+PBT_APMRESUMEAUTOMATIC = 0x0012
+PBT_APMRESUMESUSPEND = 0x0007
+PBT_APMRESUMECRITICAL = 0x0006
+DEVICE_NOTIFY_WINDOW_HANDLE = 0
+
+try:
+    _USER32 = ctypes.windll.user32
+    _KERNEL32 = ctypes.windll.kernel32
+    _WNDPROCTYPE = ctypes.WINFUNCTYPE(
+        wintypes.LPARAM,
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    )
+
+    class _WNDCLASSW(ctypes.Structure):
+        _fields_ = [
+            ("style", wintypes.UINT),
+            ("lpfnWndProc", _WNDPROCTYPE),
+            ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int),
+            ("hInstance", wintypes.HINSTANCE),
+            ("hIcon", wintypes.HANDLE),
+            ("hCursor", wintypes.HANDLE),
+            ("hbrBackground", wintypes.HANDLE),
+            ("lpszMenuName", wintypes.LPCWSTR),
+            ("lpszClassName", wintypes.LPCWSTR),
+        ]
+except Exception:  # pragma: no cover - non-Windows import
+    _USER32 = None
+    _KERNEL32 = None
+    _WNDPROCTYPE = None
+    _WNDCLASSW = None
 
 
 class SaradRegistrationServer(win32serviceutil.ServiceFramework):
@@ -44,9 +84,19 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         self.worker_thread = threading.Thread(target=regserver.main.Main().main)
         threading.excepthook = self.custom_hook
         socket.setdefaulttimeout(60)
+        self.stop_requested = False
+        self.error_shutdown = False
+        self._power_notify_handle = None
+        self._power_hwnd = None
+        self._power_thread = None
+        self._power_thread_id = None
+        self._power_wndproc = None
 
     def custom_hook(self, args):
         """Custom exception hook to handle exceptions that occured within threads."""
+        servicemanager.LogErrorMsg(
+            f"Unhandled thread exception in {args.thread}: {args.exc_value!r}"
+        )
         if self.service_shutdown(with_error=True, fast=False):
             # Only abort the process when the shutdown was not suppressed
             # because the machine is suspended or just waking up.
@@ -68,22 +118,175 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         shutdown_requested = system_shutdown(with_error=with_error, fast=fast)
         if not shutdown_requested:
             return False
+        self.stop_requested = True
+        self.error_shutdown = self.error_shutdown or bool(with_error)
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         win32event.SetEvent(self.hWaitStop)
         return True
+
+    @staticmethod
+    def _handle_power_event(event_type, source):
+        """Map a Windows power broadcast event to shared suspend/resume state."""
+        if not power_config.get("SUSPEND_HANDLING", True):
+            return
+        if event_type == PBT_APMSUSPEND:
+            begin_suspend(source=source)
+        elif event_type in (
+            PBT_APMRESUMEAUTOMATIC,
+            PBT_APMRESUMESUSPEND,
+            PBT_APMRESUMECRITICAL,
+        ):
+            notify_resume(float(power_config.get("RESUME_GRACE_PERIOD", 300)))
+
+    def _start_power_notification_listener(self):
+        """Register a hidden window for suspend/resume notifications.
+
+        This is an additional signal source beside SERVICE_CONTROL_POWEREVENT.
+        Both deliver the same PBT_APM* events; the hidden window does not
+        depend on the LOCAL USB backend's window.
+        """
+        if not power_config.get("SUSPEND_HANDLING", True):
+            return
+        if os.name != "nt" or _USER32 is None or _WNDPROCTYPE is None:
+            servicemanager.LogInfoMsg(
+                "Power notification window not available on this platform"
+            )
+            return
+        if self._power_thread and self._power_thread.is_alive():
+            return
+
+        ready = threading.Event()
+        self._power_wndproc = _WNDPROCTYPE(self._power_wndproc_func)
+
+        def _pump():
+            self._power_thread_id = _KERNEL32.GetCurrentThreadId()
+            hinst = _KERNEL32.GetModuleHandleW(None)
+            class_name = f"SaradRegServerPower{os.getpid()}"
+            wndclass = _WNDCLASSW()
+            wndclass.lpfnWndProc = self._power_wndproc
+            wndclass.hInstance = hinst
+            wndclass.lpszClassName = class_name
+            atom = _USER32.RegisterClassW(ctypes.byref(wndclass))
+            if not atom:
+                err = ctypes.get_last_error()
+                # ERROR_CLASS_ALREADY_EXISTS is harmless when reusing a name.
+                if err != 1410:
+                    servicemanager.LogErrorMsg(
+                        f"RegisterClassW for power notifications failed: {err}"
+                    )
+                    ready.set()
+                    return
+            hwnd = _USER32.CreateWindowExW(
+                0,
+                class_name,
+                class_name,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                hinst,
+                None,
+            )
+            if not hwnd:
+                servicemanager.LogErrorMsg(
+                    "CreateWindowExW for power notifications failed: "
+                    f"{ctypes.get_last_error()}"
+                )
+                ready.set()
+                return
+            self._power_hwnd = hwnd
+            notify = getattr(_USER32, "RegisterSuspendResumeNotification", None)
+            if notify is None:
+                servicemanager.LogErrorMsg(
+                    "RegisterSuspendResumeNotification not available"
+                )
+            else:
+                notify.restype = wintypes.HANDLE
+                notify.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+                handle = notify(wintypes.HANDLE(hwnd), DEVICE_NOTIFY_WINDOW_HANDLE)
+                if not handle:
+                    servicemanager.LogErrorMsg(
+                        "RegisterSuspendResumeNotification failed: "
+                        f"{ctypes.get_last_error()}"
+                    )
+                else:
+                    self._power_notify_handle = handle
+                    servicemanager.LogInfoMsg(
+                        "Registered suspend/resume notification window handle"
+                    )
+            ready.set()
+
+            msg = wintypes.MSG()
+            while _USER32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:
+                _USER32.TranslateMessage(ctypes.byref(msg))
+                _USER32.DispatchMessageW(ctypes.byref(msg))
+            self._cleanup_power_notification_listener()
+
+        self._power_thread = threading.Thread(
+            target=_pump,
+            name="power_notification_listener",
+            daemon=True,
+        )
+        self._power_thread.start()
+        ready.wait(timeout=5)
+
+    def _power_wndproc_func(self, hwnd, msg, wparam, lparam):
+        if msg == WM_POWERBROADCAST:
+            try:
+                servicemanager.LogInfoMsg(
+                    f"Power broadcast received via notification window: {int(wparam)}"
+                )
+                self._handle_power_event(int(wparam), "service_notify")
+            except Exception as exception:  # pylint: disable=broad-except
+                servicemanager.LogErrorMsg(
+                    f"Error handling power notification: {exception!r}"
+                )
+            return 1
+        return _USER32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _stop_power_notification_listener(self):
+        hwnd = self._power_hwnd
+        thread_id = self._power_thread_id
+        if thread_id:
+            _USER32.PostThreadMessageW(thread_id, WM_QUIT, 0, 0)
+        if hwnd:
+            _USER32.PostMessageW(hwnd, WM_QUIT, 0, 0)
+        thread = self._power_thread
+        if thread and thread.is_alive():
+            thread.join(timeout=5)
+        self._power_thread = None
+        self._power_thread_id = None
+
+    def _cleanup_power_notification_listener(self):
+        handle = self._power_notify_handle
+        hwnd = self._power_hwnd
+        self._power_notify_handle = None
+        self._power_hwnd = None
+        if handle:
+            unregister = getattr(_USER32, "UnregisterSuspendResumeNotification", None)
+            if unregister is not None:
+                unregister.restype = wintypes.BOOL
+                unregister.argtypes = [wintypes.HANDLE]
+                if not unregister(handle):
+                    servicemanager.LogErrorMsg(
+                        "UnregisterSuspendResumeNotification failed: "
+                        f"{ctypes.get_last_error()}"
+                    )
+        if hwnd:
+            _USER32.DestroyWindow(hwnd)
 
     def SvcOtherEx(self, control, event_type, data):
         """All extra events are sent via SvcOtherEx (SvcOther remains as a
         function taking only the first args for backwards compat).
 
-        Power events are logged and used as resume hints only. Actual recovery is
-        handled by the application main loop to survive Modern Standby (S0).
+        Power events are logged and used as suspend/resume signals. Actual
+        recovery is handled by the application main loop to survive Modern
+        Standby (S0).
         """
         SERVICE_CONTROL_POWEREVENT = 0x0000000D
-        PBT_APMSUSPEND = 0x0004
-        PBT_APMRESUMECRITICAL = 0x0006
-        PBT_APMRESUMESUSPEND = 0x0007
-        PBT_APMRESUMEAUTOMATIC = 0x0012
         if control == win32service.SERVICE_CONTROL_PRESHUTDOWN:
             servicemanager.LogInfoMsg("Preshutdown event: Trying to shutdown service")
             self.service_shutdown(with_error=False, fast=False)
@@ -91,19 +294,18 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
             servicemanager.LogInfoMsg(
                 f"Power event: control={control}, type={event_type}, data={data}"
             )
-            if event_type in (
+            self._handle_power_event(event_type, "service")
+            if event_type == PBT_APMSUSPEND:
+                servicemanager.LogInfoMsg(
+                    "Suspend power event received; pausing volatile components"
+                )
+            elif event_type in (
                 PBT_APMRESUMESUSPEND,
                 PBT_APMRESUMEAUTOMATIC,
                 PBT_APMRESUMECRITICAL,
             ):
-                notify_resume(float(power_config.get("RESUME_GRACE_PERIOD", 300)))
                 servicemanager.LogInfoMsg(
                     "Resume power event received; recovery delegated to main loop"
-                )
-            elif event_type == PBT_APMSUSPEND:
-                begin_suspend(source="service")
-                servicemanager.LogInfoMsg(
-                    "Suspend power event received; pausing volatile components"
                 )
         else:
             servicemanager.LogInfoMsg(
@@ -125,10 +327,49 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
             servicemanager.PYS_SERVICE_STARTED,
             (self._svc_name_, ""),
         )
-        self.worker_thread.start()
-        win32event.WaitForSingleObject(self.hWaitStop, win32event.INFINITE)
-        self.worker_thread.join(timeout=10)
-        servicemanager.LogInfoMsg("SARAD Registration Server service run loop ended")
+        self._start_power_notification_listener()
+        try:
+            self.worker_thread.start()
+            while True:
+                rc = win32event.WaitForSingleObject(self.hWaitStop, 3000)
+                if rc == win32event.WAIT_OBJECT_0:
+                    break
+                if not self.worker_thread.is_alive():
+                    servicemanager.LogErrorMsg(
+                        "SARAD Registration Server worker thread ended unexpectedly"
+                    )
+                    break
+
+            if self.stop_requested and not self.error_shutdown:
+                self.worker_thread.join(timeout=30)
+                if self.worker_thread.is_alive():
+                    servicemanager.LogErrorMsg(
+                        "SARAD Registration Server worker did not stop in time"
+                    )
+                self.ReportServiceStatus(win32service.SERVICE_STOPPED)
+                servicemanager.LogInfoMsg("SARAD Registration Server service stopped")
+                return
+
+            # Worker ended or requested an error shutdown: report a service
+            # failure so SCM recovery (sc failure ... restart) can act.
+            self.worker_thread.join(timeout=30)
+            if self.worker_thread.is_alive():
+                servicemanager.LogErrorMsg(
+                    "SARAD Registration Server worker did not stop after error"
+                )
+            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+            try:
+                servicemanager.LogErrorMsg(
+                    "SARAD Registration Server service exited unexpectedly; "
+                    "reporting failure for SCM recovery"
+                )
+            except Exception:
+                pass
+            win32event.SetEvent(self.hWaitStop)
+            raise SystemExit(1)
+        finally:
+            self._stop_power_notification_listener()
+            servicemanager.LogInfoMsg("SARAD Registration Server service run loop ended")
 
 
 def main():
