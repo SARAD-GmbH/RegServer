@@ -1018,7 +1018,7 @@ class UsbActor(DeviceBaseActor):
                 access_level=reply.get("access_level", AccessLevel.NONE),
                 instr_id=self.instr_id,
             )
-        except KeyError:
+        except (KeyError, TypeError):
             return RecentValueMsg(
                 status=Status.ERROR,
                 instr_id=self.instr_id,
