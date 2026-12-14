@@ -89,6 +89,7 @@ class Main:
         self.hWaitStop = threading.Event()
         self.hWaitStop.clear()
         self._resume_recovering = False
+        self._resume_recovery_thread = None
         self._suspend_active = False
         self._modbus_configured = Frontend.MODBUS_RTU in frontend_config
 
@@ -471,23 +472,25 @@ class Main:
         except Exception:  # pylint: disable=broad-except
             logger.error("Initialization of log file failed.")
 
-    def recover_after_resume(self):
+    def _should_abort_recovery(self) -> bool:
+        """Return True when post-resume recovery must stop immediately."""
+        if not is_flag_set()[0]:
+            logger.info("Stopping post-resume recovery because shutdown was requested")
+            return True
+        if is_suspended():
+            logger.info("Stopping post-resume recovery because system is suspended")
+            return True
+        return False
+
+    def _run_resume_recovery(self):
         """Rebuild volatile state after system resume (Modern Standby / S0)."""
-        if self._resume_recovering:
-            logger.debug("Resume recovery already in progress")
-            return
-        if not power_config.get("RESUME_RECOVERY", True):
-            logger.info("Resume recovery disabled by configuration")
-            return
-        self._resume_recovering = True
         try:
             logger.info("Starting post-resume recovery")
             # Wait for network to come back (DHCP / Wi-Fi may need a moment).
             deadline = time.monotonic() + 60
             ip_addr = "127.0.0.1"
-            while time.monotonic() < deadline and is_flag_set()[0]:
-                if is_suspended():
-                    logger.info("Suspend started again during resume recovery")
+            while time.monotonic() < deadline:
+                if self._should_abort_recovery():
                     return
                 try:
                     from regserver.helpers import get_ip
@@ -500,8 +503,7 @@ class Main:
                     break
                 sleep(2)
             logger.info("Post-resume network check: ip=%s", ip_addr)
-            if is_suspended():
-                logger.info("Suspend restarted before components were recovered")
+            if self._should_abort_recovery():
                 return
 
             if self.lan_backend is not None:
@@ -514,17 +516,40 @@ class Main:
                 except Exception as exception:  # pylint: disable=broad-except
                     logger.warning("Could not restart Zeroconf listener: %s", exception)
 
+            if self._should_abort_recovery():
+                return
+
             # ResumeMsg is forwarded by the Registrar to the Cluster actor and
             # the mDNS scheduler. Those handle the rescan and the recreation of
             # the advertisers. Do not trigger additional rescans here; doing so
             # causes a storm of actor removals during the wake-up phase.
 
             self._stop_modbus()
+            if self._should_abort_recovery():
+                return
             self._start_modbus()
 
             logger.info("Post-resume recovery finished")
+        except Exception as exception:  # pylint: disable=broad-except
+            logger.warning("Post-resume recovery failed: %s", exception)
         finally:
             self._resume_recovering = False
+
+    def recover_after_resume(self):
+        """Start non-blocking post-resume recovery."""
+        if not power_config.get("RESUME_RECOVERY", True):
+            logger.info("Resume recovery disabled by configuration")
+            return
+        if self._resume_recovering and self._resume_recovery_thread and self._resume_recovery_thread.is_alive():
+            logger.debug("Resume recovery already in progress")
+            return
+        self._resume_recovering = True
+        self._resume_recovery_thread = threading.Thread(
+            target=self._run_resume_recovery,
+            name="resume_recovery",
+            daemon=True,
+        )
+        self._resume_recovery_thread.start()
 
     def main(self):
         """Main function of the Registration Server"""
