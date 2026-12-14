@@ -48,10 +48,26 @@ SERVICE_CONTROL_POWEREVENT = 0x0000000D
 GUID_LOW_POWER_EPOCH = "{54533251-82be-4824-96c1-47b60b740d00}"
 GUID_LOW_POWER_EPOCH_ALT = "{d8742dcb-3e6a-4b3c-b3ee-5b4334bbad20}"
 GUID_CONSOLE_DISPLAY_STATE = "{6fe69556-704a-47a0-8f24-c28d936fda47}"
+# Additional GUIDs registered for diagnostics only (no behavior change).
+# They help correlate what Windows reports around lid-close/Modern Standby.
+GUID_MONITOR_POWER_ON = "{02731015-4510-4526-99e6-e5a17ebd1aea}"
+GUID_LIDSWITCH_STATE_CHANGE = "{ba3e0f55-0f3d-4d11-b0c5-f7d6d7a3f6c2}"
+GUID_ACDC_POWER_SOURCE = "{5d3e9a59-e9d5-4b00-a6bd-ff34ff516548}"
+GUID_SYSTEM_AWAYMODE = "{98a7f580-01f7-48aa-9c0f-44352c29e5c0}"
+GUID_SESSION_USER_PRESENCE = "{3c0f4548-c03f-4c4d-b9f2-237ede686376}"
+GUID_GLOBAL_USER_PRESENCE = "{786e8a1d-b427-4344-9207-09e70bdcbea9}"
+GUID_ENERGY_SAVER_STATUS = "{e00958c0-c213-4ace-ac77-fecced2ee377}"
 POWER_SETTING_GUIDS = {
     GUID_LOW_POWER_EPOCH.lower(): "low_power_epoch",
     GUID_LOW_POWER_EPOCH_ALT.lower(): "low_power_epoch_alt",
     GUID_CONSOLE_DISPLAY_STATE.lower(): "console_display_state",
+    GUID_MONITOR_POWER_ON.lower(): "monitor_power_on",
+    GUID_LIDSWITCH_STATE_CHANGE.lower(): "lidswitch_state_change",
+    GUID_ACDC_POWER_SOURCE.lower(): "acdc_power_source",
+    GUID_SYSTEM_AWAYMODE.lower(): "system_awaymode",
+    GUID_SESSION_USER_PRESENCE.lower(): "session_user_presence",
+    GUID_GLOBAL_USER_PRESENCE.lower(): "global_user_presence",
+    GUID_ENERGY_SAVER_STATUS.lower(): "energy_saver_status",
 }
 
 
