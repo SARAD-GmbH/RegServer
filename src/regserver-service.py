@@ -254,24 +254,35 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         """Normalize a GUID value from pywin32/ctypes to lowercase string."""
         if value is None:
             return None
+        import re
+
         if isinstance(value, str):
-            return value.strip().strip("{}").lower()
-        # pywintypes.IID / GUID-like objects
-        for attr in ("Get",):
-            getter = getattr(value, attr, None)
-            if callable(getter):
+            text = value
+        else:
+            # pywintypes.IID / GUID-like objects
+            for attr in ("Get",):
+                getter = getattr(value, attr, None)
+                if callable(getter):
+                    try:
+                        return SaradRegistrationServer._normalize_guid(getter())
+                    except Exception:
+                        pass
+            # struct-like GUID with Data1..Data4
+            if hasattr(value, "Data1") and hasattr(value, "Data4"):
                 try:
-                    return SaradRegistrationServer._normalize_guid(getter())
+                    return SaradRegistrationServer._guid_to_string(value).lower()
                 except Exception:
                     pass
-        # struct-like GUID with Data1..Data4
-        if hasattr(value, "Data1") and hasattr(value, "Data4"):
-            try:
-                return SaradRegistrationServer._guid_to_string(value).lower()
-            except Exception:
-                pass
-        text = str(value).strip().strip("{}").lower()
-        # Avoid treating plain numeric data as GUID.
+            text = str(value)
+
+        text = text.strip().strip("{}").lower()
+        # pywin32 may render as "IID('{...}')" / "PyIID('{...}')".
+        match = re.search(
+            r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
+            text,
+        )
+        if match:
+            return match.group(1)
         if len(text) < 32:
             return None
         return text
@@ -318,6 +329,12 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         """
         if not event_data:
             return None, None
+
+        # pywin32 service handler may pass (PowerSettingGUID, Data) tuple.
+        if isinstance(event_data, (tuple, list)) and len(event_data) >= 2:
+            guid = SaradRegistrationServer._normalize_guid(event_data[0])
+            if guid:
+                return guid, SaradRegistrationServer._normalize_power_data(event_data[1])
 
         # pywin32/win32serviceutil may pass an object with attributes.
         for guid_attr, data_attr in (
