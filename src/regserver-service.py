@@ -250,6 +250,66 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         )
 
     @staticmethod
+    def _normalize_guid(value):
+        """Normalize a GUID value from pywin32/ctypes to lowercase string."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value.strip().strip("{}").lower()
+        # pywintypes.IID / GUID-like objects
+        for attr in ("Get",):
+            getter = getattr(value, attr, None)
+            if callable(getter):
+                try:
+                    return SaradRegistrationServer._normalize_guid(getter())
+                except Exception:
+                    pass
+        # struct-like GUID with Data1..Data4
+        if hasattr(value, "Data1") and hasattr(value, "Data4"):
+            try:
+                return SaradRegistrationServer._guid_to_string(value).lower()
+            except Exception:
+                pass
+        text = str(value).strip().strip("{}").lower()
+        # Avoid treating plain numeric data as GUID.
+        if len(text) < 32:
+            return None
+        return text
+
+    @staticmethod
+    def _normalize_power_data(value):
+        """Normalize POWERBROADCAST_SETTING.Data to int/hex payload."""
+        if value is None:
+            return None
+        if isinstance(value, int):
+            return int(value)
+        if isinstance(value, (bytes, bytearray)):
+            raw = bytes(value)
+        elif isinstance(value, (list, tuple)):
+            try:
+                raw = bytes(bytearray(int(x) & 0xFF for x in value))
+            except Exception:
+                return value
+        elif isinstance(value, str):
+            stripped = value.strip()
+            if stripped.isdigit():
+                return int(stripped)
+            return stripped
+        else:
+            # pywin32 may expose a buffer-like object
+            try:
+                raw = bytes(value)
+            except Exception:
+                return value
+        if len(raw) == 4:
+            return int.from_bytes(raw, byteorder="little", signed=False)
+        if len(raw) == 1:
+            return int(raw[0])
+        if not raw:
+            return None
+        return raw.hex()
+
+    @staticmethod
     def _parse_power_setting(event_data):
         """Parse POWERBROADCAST_SETTING from WM_POWERBROADCAST lParam or SCM data.
 
@@ -260,26 +320,25 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
             return None, None
 
         # pywin32/win32serviceutil may pass an object with attributes.
-        power_setting = getattr(event_data, "PowerSetting", None)
-        data = getattr(event_data, "Data", None)
-        if power_setting is not None and data is not None:
-            guid = str(power_setting).strip("{}").lower()
-            if isinstance(data, (bytes, bytearray)):
-                raw = bytes(data)
-            elif isinstance(data, int):
-                return guid, int(data)
-            elif isinstance(data, (list, tuple)):
-                raw = bytes(bytearray(int(x) & 0xFF for x in data))
-            else:
-                try:
-                    raw = bytes(data)
-                except Exception:
-                    raw = bytes()
-            if len(raw) == 4:
-                return guid, int.from_bytes(raw, byteorder="little", signed=False)
-            if len(raw) == 1:
-                return guid, int(raw[0])
-            return guid, raw.hex() if raw else None
+        for guid_attr, data_attr in (
+            ("PowerSetting", "Data"),
+            ("powerSetting", "data"),
+            ("GUID", "Data"),
+        ):
+            power_setting = getattr(event_data, guid_attr, None)
+            data = getattr(event_data, data_attr, None)
+            if power_setting is not None and data is not None:
+                guid = SaradRegistrationServer._normalize_guid(power_setting)
+                if guid:
+                    return guid, SaradRegistrationServer._normalize_power_data(data)
+
+        # dict-like payload
+        if isinstance(event_data, dict):
+            power_setting = event_data.get("PowerSetting") or event_data.get("powerSetting")
+            data = event_data.get("Data") if "Data" in event_data else event_data.get("data")
+            guid = SaradRegistrationServer._normalize_guid(power_setting)
+            if guid:
+                return guid, SaradRegistrationServer._normalize_power_data(data)
 
         # Raw pointer (WM_POWERBROADCAST / integer lpEventData)
         try:
@@ -311,6 +370,17 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         """Handle PBT_POWERSETTINGCHANGE for Modern Standby related settings."""
         guid, value = self._parse_power_setting(lparam)
         if not guid:
+            # Keep diagnostics: SCM delivery format differs across pywin32 builds.
+            attrs = [
+                attr
+                for attr in ("PowerSetting", "Data", "powerSetting", "data", "GUID")
+                if hasattr(lparam, attr)
+            ]
+            extra = f", attrs={attrs}" if attrs else ""
+            servicemanager.LogInfoMsg(
+                "Power setting change received but could not be parsed "
+                f"(source={source}, data_type={type(lparam).__name__}{extra}, data={lparam!r})"
+            )
             return
         name = POWER_SETTING_GUIDS.get(guid, guid)
         servicemanager.LogInfoMsg(
@@ -596,16 +666,16 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
             self.service_shutdown(with_error=False, fast=False)
         elif control == SERVICE_CONTROL_POWEREVENT:
             if event_type == PBT_POWERSETTINGCHANGE:
-                # Service control may also deliver power setting changes; parse them
-                # when data is a POWERBROADCAST_SETTING pointer.
-                try:
-                    lparam = int(data) if data else 0
-                except Exception:
-                    lparam = 0
+                # Service control may deliver power setting changes as a
+                # pywin32 structure/object (DEVICE_NOTIFY_SERVICE_HANDLE) or as
+                # a raw pointer. Pass the original object through; the parser
+                # handles both forms.
                 servicemanager.LogInfoMsg(
-                    f"Power event: control={control}, type={event_type} (PBT_POWERSETTINGCHANGE)"
+                    "Power event: control=%s, type=%s (PBT_POWERSETTINGCHANGE), "
+                    "data_type=%s, data=%r"
+                    % (control, event_type, type(data).__name__, data)
                 )
-                self._handle_power_setting_change(lparam, "service")
+                self._handle_power_setting_change(data, "service")
             else:
                 servicemanager.LogInfoMsg(
                     f"Power event: control={control}, type={event_type}, data={data}"
