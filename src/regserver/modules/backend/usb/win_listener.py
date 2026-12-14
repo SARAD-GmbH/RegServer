@@ -153,17 +153,17 @@ class UsbListener(BaseListener):
             PBT_APMRESUMEAUTOMATIC = 0x0012
             PBT_APMRESUMECRITICAL = 0x0006
             if wparam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMRESUMECRITICAL):
-                logger.info("WM_POWERBROADCAST resume event received (wparam=%s)", hex(wparam))
-                notify_resume()
+                logger.info("WM_POWERBROADCAST resume event received (wparam=%s, source=win_listener)", hex(wparam))
+                notify_resume(source="win_listener")
                 # Trigger a rescan because USB/serial devices may have been re-enumerated.
                 try:
                     ActorSystem().tell(self.cluster_actor, InstrAddedMsg())
                 except Exception as exception:  # pylint: disable=broad-except
                     logger.warning("Could not trigger post-resume USB rescan: %s", exception)
             elif wparam == PBT_APMSUSPEND:
-                logger.info("WM_POWERBROADCAST suspend event received")
+                logger.info("WM_POWERBROADCAST suspend event received (source=win_listener)")
                 begin_suspend(source="win_listener")
             else:
-                logger.debug("WM_POWERBROADCAST event wparam=%s lparam=%s", hex(wparam), _lparam)
+                logger.debug("WM_POWERBROADCAST event wparam=%s lparam=%s source=win_listener", hex(wparam), _lparam)
             return True
         return 0

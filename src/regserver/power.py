@@ -80,6 +80,8 @@ def _default_state() -> dict:
         "suspend_since": 0.0,
         "grace_until": 0.0,
         "last_resume": 0.0,
+        "last_resume_source": "",
+        "last_suspend_source": "",
         "boot_time": _boot_time(),
         "updated": 0.0,
     }
@@ -168,13 +170,18 @@ def begin_suspend(source: str = "") -> None:
     with _lock:
         state = _read_state()
         if state.get("suspended"):
-            logger.debug("Suspend already active (source=%s)", source)
+            logger.debug(
+                "Suspend already active (current_source=%s, ignored_source=%s)",
+                state.get("suspend_source", ""),
+                source,
+            )
             return
         state["suspended"] = True
         state["suspend_source"] = source
         state["suspend_since"] = now
+        state["last_suspend_source"] = source
         _write_state(state)
-    logger.info("System suspend detected (source=%s)", source)
+    logger.info("System suspend/protective mode activated (source=%s)", source)
 
 
 def end_suspend() -> None:
@@ -190,7 +197,7 @@ def end_suspend() -> None:
     logger.info("System suspend state cleared")
 
 
-def notify_resume(duration_s: float | None = None) -> None:
+def notify_resume(duration_s: float | None = None, source: str = "") -> None:
     """Record that the system has just resumed from suspend/standby.
 
     Clears a pending suspend state and starts a grace period during which
@@ -200,16 +207,20 @@ def notify_resume(duration_s: float | None = None) -> None:
     Args:
         duration_s: How long shutdown/escalation should be suppressed after the
             resume, in seconds. Defaults to ``[power] resume_grace_period``.
+        source: A short description of where the notification came from.
     """
     if duration_s is None:
         duration_s = _grace_period()
     now = time.monotonic()
     with _lock:
         state = _read_state()
+        previous_source = state.get("suspend_source", "")
+        was_suspended = bool(state.get("suspended"))
         state["suspended"] = False
         state["suspend_source"] = ""
         state["suspend_since"] = 0.0
         state["last_resume"] = now
+        state["last_resume_source"] = source
         state["grace_until"] = max(
             float(state.get("grace_until", 0) or 0),
             now + max(0.0, float(duration_s)),
@@ -217,7 +228,10 @@ def notify_resume(duration_s: float | None = None) -> None:
         _write_state(state)
     _resume_event.set()
     logger.info(
-        "System resume detected; suppressing emergency shutdown for %d s",
+        "System resume/protective mode cleared (source=%s, previous_suspend_source=%s, was_suspended=%s); suppressing emergency shutdown for %d s",
+        source,
+        previous_source,
+        was_suspended,
         int(duration_s),
     )
 

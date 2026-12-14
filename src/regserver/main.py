@@ -543,10 +543,11 @@ class Main:
             if gap > resume_threshold:
                 logger.info(
                     "Detected time jump of %.1f s (possible suspend/resume). "
-                    "Starting recovery instead of emergency shutdown.",
+                    "No prior suspend event observed in this process; starting recovery "
+                    "instead of emergency shutdown.",
                     gap,
                 )
-                notify_resume(resume_grace)
+                notify_resume(resume_grace, source="main_jump")
             last_loop = now
 
             if is_suspended():
