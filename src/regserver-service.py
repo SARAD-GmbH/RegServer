@@ -38,11 +38,19 @@ PBT_APMSUSPEND = 0x0004
 PBT_POWERSETTINGCHANGE = 0x8013
 DEVICE_NOTIFY_WINDOW_HANDLE = 0
 DEVICE_NOTIFY_SERVICE_HANDLE = 1
+SERVICE_CONTROL_POWEREVENT = 0x0000000D
 
+# https://learn.microsoft.com/windows-hardware/design/device-experiences/modern-standby
+# GUID_LOW_POWER_EPOCH is delivered as PBT_POWERSETTINGCHANGE when the system
+# enters/leaves the Modern Standby low-power phase. Data: 1=enter, 0=leave.
+# Note: some sources name 54533251-... as the low-power-epoch GUID; others use
+# d8742dcb-... We register both and log which one fires.
+GUID_LOW_POWER_EPOCH = "{54533251-82be-4824-96c1-47b60b740d00}"
+GUID_LOW_POWER_EPOCH_ALT = "{d8742dcb-3e6a-4b3c-b3ee-5b4334bbad20}"
 GUID_CONSOLE_DISPLAY_STATE = "{6fe69556-704a-47a0-8f24-c28d936fda47}"
-GUID_LOW_POWER_EPOCH = "{d8742dcb-3e6a-4b3c-b3ee-5b4334bbad20}"
 POWER_SETTING_GUIDS = {
     GUID_LOW_POWER_EPOCH.lower(): "low_power_epoch",
+    GUID_LOW_POWER_EPOCH_ALT.lower(): "low_power_epoch_alt",
     GUID_CONSOLE_DISPLAY_STATE.lower(): "console_display_state",
 }
 
@@ -242,23 +250,61 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         )
 
     @staticmethod
-    def _parse_power_setting(lparam):
+    def _parse_power_setting(event_data):
+        """Parse POWERBROADCAST_SETTING from WM_POWERBROADCAST lParam or SCM data.
+
+        For DEVICE_NOTIFY_SERVICE_HANDLE, pywin32 may pass a wrapped structure
+        (with attributes) rather than a raw pointer integer.
+        """
+        if not event_data:
+            return None, None
+
+        # pywin32/win32serviceutil may pass an object with attributes.
+        power_setting = getattr(event_data, "PowerSetting", None)
+        data = getattr(event_data, "Data", None)
+        if power_setting is not None and data is not None:
+            guid = str(power_setting).strip("{}").lower()
+            if isinstance(data, (bytes, bytearray)):
+                raw = bytes(data)
+            elif isinstance(data, int):
+                return guid, int(data)
+            elif isinstance(data, (list, tuple)):
+                raw = bytes(bytearray(int(x) & 0xFF for x in data))
+            else:
+                try:
+                    raw = bytes(data)
+                except Exception:
+                    raw = bytes()
+            if len(raw) == 4:
+                return guid, int.from_bytes(raw, byteorder="little", signed=False)
+            if len(raw) == 1:
+                return guid, int(raw[0])
+            return guid, raw.hex() if raw else None
+
+        # Raw pointer (WM_POWERBROADCAST / integer lpEventData)
+        try:
+            lparam = int(event_data)
+        except Exception:
+            return None, None
         if not lparam:
             return None, None
-        setting = ctypes.cast(lparam, ctypes.POINTER(_POWERBROADCAST_SETTING)).contents
+        try:
+            setting = ctypes.cast(lparam, ctypes.POINTER(_POWERBROADCAST_SETTING)).contents
+        except Exception:
+            return None, None
         guid = SaradRegistrationServer._guid_to_string(setting.PowerSetting).lower()
         data_len = int(setting.DataLength)
         data_ptr = ctypes.cast(
             ctypes.addressof(setting) + _POWERBROADCAST_SETTING.Data.offset,
             ctypes.POINTER(ctypes.c_ubyte * data_len),
         ).contents
-        data = bytes(bytearray(data_ptr))
+        raw = bytes(bytearray(data_ptr))
         if data_len == 4:
-            value = int.from_bytes(data, byteorder="little", signed=False)
+            value = int.from_bytes(raw, byteorder="little", signed=False)
         elif data_len == 1:
-            value = int(data[0])
+            value = int(raw[0])
         else:
-            value = data.hex()
+            value = raw.hex()
         return guid, value
 
     def _handle_power_setting_change(self, lparam, source):
@@ -273,27 +319,80 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         if not power_config.get("SUSPEND_HANDLING", True):
             return
 
-        if name == "low_power_epoch":
+        if name in ("low_power_epoch", "low_power_epoch_alt"):
             # Data 1 = entering low power epoch (Modern Standby / S0 idle)
             # Data 0 = leaving low power epoch
-            if int(value) == 1:
-                begin_suspend(source=f"{source}:low_power_epoch")
-            elif int(value) == 0:
+            try:
+                numeric = int(value)
+            except Exception:
+                servicemanager.LogInfoMsg(
+                    f"Unexpected {name} value: {value!r} (guid={guid})"
+                )
+                return
+            if numeric == 1:
+                begin_suspend(source=f"{source}:{name}")
+            elif numeric == 0:
                 notify_resume(
                     float(power_config.get("RESUME_GRACE_PERIOD", 300)),
-                    source=f"{source}:low_power_epoch",
+                    source=f"{source}:{name}",
                 )
             else:
                 servicemanager.LogInfoMsg(
-                    f"Unexpected low_power_epoch value: {value!r}"
+                    f"Unexpected {name} value: {value!r} (guid={guid})"
                 )
         elif name == "console_display_state":
             # Diagnostic only: display off happens in normal operation too.
             # 0=off, 1=on, 2=dimmed
             pass
 
+    def _register_service_power_setting_notifications(self):
+        """Register GUID power settings with the SCM service handle.
+
+        This is the supported path for Session-0 services (no HWND/message pump
+        required). Notifications arrive as SERVICE_CONTROL_POWEREVENT /
+        PBT_POWERSETTINGCHANGE in SvcOtherEx.
+        """
+        if _USER32 is None:
+            return
+        register = getattr(_USER32, "RegisterPowerSettingNotification", None)
+        if register is None and _POWRPROF is not None:
+            register = getattr(_POWRPROF, "RegisterPowerSettingNotification", None)
+        if register is None:
+            servicemanager.LogErrorMsg(
+                "RegisterPowerSettingNotification not available"
+            )
+            return
+        service_handle = getattr(self, "ssh", None) or getattr(self, "hWaitStop", None)
+        if not service_handle:
+            servicemanager.LogErrorMsg(
+                "No service status handle available for power setting registration"
+            )
+            return
+        import uuid
+
+        for guid_str, name in POWER_SETTING_GUIDS.items():
+            # bytes_le matches Windows GUID struct layout on little-endian systems.
+            guid = _GUID.from_buffer_copy(
+                ctypes.c_buffer(uuid.UUID(guid_str).bytes_le, 16)
+            )
+            handle = register(
+                wintypes.HANDLE(int(service_handle)),
+                ctypes.byref(guid),
+                DEVICE_NOTIFY_SERVICE_HANDLE,
+            )
+            if not handle:
+                servicemanager.LogErrorMsg(
+                    f"RegisterPowerSettingNotification (service) failed for {name} ({guid_str}): "
+                    f"{ctypes.get_last_error()}"
+                )
+            else:
+                self._power_setting_handles.append(handle)
+                servicemanager.LogInfoMsg(
+                    f"Registered service power setting notification: {name} ({guid_str})"
+                )
+
     def _register_power_setting_notifications(self, hwnd):
-        """Register for Modern Standby related power setting notifications."""
+        """Register for Modern Standby related power setting notifications on HWND."""
         register = getattr(_USER32, "RegisterPowerSettingNotification", None)
         if register is None and _POWRPROF is not None:
             register = getattr(_POWRPROF, "RegisterPowerSettingNotification", None)
@@ -324,16 +423,20 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                 )
 
     def _start_power_notification_listener(self):
-        """Register a hidden window for suspend/resume/power-setting notifications.
+        """Register power notifications for the service.
 
-        This is an additional signal source beside SERVICE_CONTROL_POWEREVENT.
-        PBT_APM* events are forwarded as suspend/resume. GUID_LOW_POWER_EPOCH is
-        treated as the primary Modern Standby enter/leave signal; console display
-        state is logged for diagnostics. The hidden window does not depend on the
-        LOCAL USB backend's window.
+        Primary, reliable channel for a Session-0 service:
+        - RegisterPowerSettingNotification with DEVICE_NOTIFY_SERVICE_HANDLE so the
+          SCM delivers PBT_POWERSETTINGCHANGE for GUID_LOW_POWER_EPOCH to
+          SvcOtherEx/SvcCtrlHandlerEx. This does not depend on a message pump.
+
+        Secondary (best effort): hidden window receiving WM_POWERBROADCAST, used
+        for additional PBT_APM* suspend/resume signals when a window station is
+        available.
         """
         if not power_config.get("SUSPEND_HANDLING", True):
             return
+        self._register_service_power_setting_notifications()
         if os.name != "nt" or _USER32 is None or _WNDPROCTYPE is None:
             servicemanager.LogInfoMsg(
                 "Power notification window not available on this platform"
@@ -488,7 +591,6 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         recovery is handled by the application main loop to survive Modern
         Standby (S0).
         """
-        SERVICE_CONTROL_POWEREVENT = 0x0000000D
         if control == win32service.SERVICE_CONTROL_PRESHUTDOWN:
             servicemanager.LogInfoMsg("Preshutdown event: Trying to shutdown service")
             self.service_shutdown(with_error=False, fast=False)
