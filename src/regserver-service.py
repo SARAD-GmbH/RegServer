@@ -64,8 +64,9 @@ class _POWERBROADCAST_SETTING(ctypes.Structure):
     ]
 
 try:
-    _USER32 = ctypes.windll.user32
-    _KERNEL32 = ctypes.windll.kernel32
+    _USER32 = ctypes.WinDLL("user32", use_last_error=True)
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _POWRPROF = ctypes.WinDLL("powrprof", use_last_error=True)
     _WNDPROCTYPE = ctypes.WINFUNCTYPE(
         wintypes.LPARAM,
         wintypes.HWND,
@@ -73,6 +74,7 @@ try:
         wintypes.WPARAM,
         wintypes.LPARAM,
     )
+    LRESULT = wintypes.LPARAM
 
     class _WNDCLASSW(ctypes.Structure):
         _fields_ = [
@@ -87,9 +89,72 @@ try:
             ("lpszMenuName", wintypes.LPCWSTR),
             ("lpszClassName", wintypes.LPCWSTR),
         ]
+
+    def _configure_winapi():
+        """Set explicit WinAPI prototypes.
+
+        Without this, ctypes defaults to c_int (32-bit) for arguments and return
+        values, which truncates HWND/HMODULE/LPARAM values on 64-bit Python and
+        makes ctypes.get_last_error() unreliable for windll-loaded functions.
+        """
+
+        def _set(func, restype, argtypes):
+            func.restype = restype
+            func.argtypes = argtypes
+
+        _set(_KERNEL32.GetModuleHandleW, wintypes.HMODULE, [wintypes.LPCWSTR])
+        _set(_KERNEL32.GetCurrentThreadId, wintypes.DWORD, [])
+
+        _set(_USER32.DefWindowProcW, LRESULT, [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM])
+        _set(_USER32.RegisterClassW, wintypes.ATOM, [ctypes.POINTER(_WNDCLASSW)])
+        _set(
+            _USER32.CreateWindowExW,
+            wintypes.HWND,
+            [
+                wintypes.DWORD,
+                wintypes.LPCWSTR,
+                wintypes.LPCWSTR,
+                wintypes.DWORD,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.HWND,
+                wintypes.HMENU,
+                wintypes.HINSTANCE,
+                wintypes.LPVOID,
+            ],
+        )
+        _set(_USER32.GetMessageW, wintypes.BOOL, [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT])
+        _set(_USER32.TranslateMessage, wintypes.BOOL, [ctypes.POINTER(wintypes.MSG)])
+        _set(_USER32.DispatchMessageW, LRESULT, [ctypes.POINTER(wintypes.MSG)])
+        _set(_USER32.PostThreadMessageW, wintypes.BOOL, [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM])
+        _set(_USER32.PostMessageW, wintypes.BOOL, [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM])
+        _set(_USER32.DestroyWindow, wintypes.BOOL, [wintypes.HWND])
+
+        for name, restype, argtypes in (
+            ("RegisterSuspendResumeNotification", wintypes.HANDLE, [wintypes.HANDLE, wintypes.DWORD]),
+            ("UnregisterSuspendResumeNotification", wintypes.BOOL, [wintypes.HANDLE]),
+            ("RegisterPowerSettingNotification", wintypes.HANDLE, [wintypes.HANDLE, ctypes.POINTER(_GUID), wintypes.DWORD]),
+            ("UnregisterPowerSettingNotification", wintypes.BOOL, [wintypes.HANDLE]),
+        ):
+            func = getattr(_USER32, name, None)
+            if func is not None:
+                _set(func, restype, argtypes)
+
+        for name, restype, argtypes in (
+            ("RegisterPowerSettingNotification", wintypes.HANDLE, [wintypes.HANDLE, ctypes.POINTER(_GUID), wintypes.DWORD]),
+            ("UnregisterPowerSettingNotification", wintypes.BOOL, [wintypes.HANDLE]),
+        ):
+            func = getattr(_POWRPROF, name, None)
+            if func is not None:
+                _set(func, restype, argtypes)
+
+    _configure_winapi()
 except Exception:  # pragma: no cover - non-Windows import
     _USER32 = None
     _KERNEL32 = None
+    _POWRPROF = None
     _WNDPROCTYPE = None
     _WNDCLASSW = None
 
@@ -230,15 +295,13 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
     def _register_power_setting_notifications(self, hwnd):
         """Register for Modern Standby related power setting notifications."""
         register = getattr(_USER32, "RegisterPowerSettingNotification", None)
-        if register is None:
-            register = getattr(ctypes.windll.powrprof, "RegisterPowerSettingNotification", None)
+        if register is None and _POWRPROF is not None:
+            register = getattr(_POWRPROF, "RegisterPowerSettingNotification", None)
         if register is None:
             servicemanager.LogErrorMsg(
                 "RegisterPowerSettingNotification not available"
             )
             return
-        register.restype = wintypes.HANDLE
-        register.argtypes = [wintypes.HANDLE, ctypes.POINTER(_GUID), wintypes.DWORD]
         import uuid
 
         for guid_str, name in POWER_SETTING_GUIDS.items():
@@ -309,8 +372,8 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                 0,
                 0,
                 0,
-                0,
-                0,
+                None,  # HWND_MESSAGE would also be valid; hidden top-level is enough
+                None,
                 hinst,
                 None,
             )
@@ -328,8 +391,6 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                     "RegisterSuspendResumeNotification not available"
                 )
             else:
-                notify.restype = wintypes.HANDLE
-                notify.argtypes = [wintypes.HANDLE, wintypes.DWORD]
                 handle = notify(wintypes.HANDLE(hwnd), DEVICE_NOTIFY_WINDOW_HANDLE)
                 if not handle:
                     servicemanager.LogErrorMsg(
@@ -401,13 +462,8 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         self._power_setting_handles = []
         self._power_hwnd = None
         unregister_setting = getattr(_USER32, "UnregisterPowerSettingNotification", None)
-        if unregister_setting is None:
-            unregister_setting = getattr(
-                ctypes.windll.powrprof, "UnregisterPowerSettingNotification", None
-            )
-        if unregister_setting is not None:
-            unregister_setting.restype = wintypes.BOOL
-            unregister_setting.argtypes = [wintypes.HANDLE]
+        if unregister_setting is None and _POWRPROF is not None:
+            unregister_setting = getattr(_POWRPROF, "UnregisterPowerSettingNotification", None)
         for setting_handle in setting_handles:
             if unregister_setting is not None and not unregister_setting(setting_handle):
                 servicemanager.LogErrorMsg(
@@ -416,14 +472,11 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                 )
         if handle:
             unregister = getattr(_USER32, "UnregisterSuspendResumeNotification", None)
-            if unregister is not None:
-                unregister.restype = wintypes.BOOL
-                unregister.argtypes = [wintypes.HANDLE]
-                if not unregister(handle):
-                    servicemanager.LogErrorMsg(
-                        "UnregisterSuspendResumeNotification failed: "
-                        f"{ctypes.get_last_error()}"
-                    )
+            if unregister is not None and not unregister(handle):
+                servicemanager.LogErrorMsg(
+                    "UnregisterSuspendResumeNotification failed: "
+                    f"{ctypes.get_last_error()}"
+                )
         if hwnd:
             _USER32.DestroyWindow(hwnd)
 
