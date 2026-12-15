@@ -501,7 +501,7 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
             if numeric is not None:
                 self._power_console_display_state = numeric
         elif name == "global_user_presence":
-            # 0 = no user present, non-zero = user present/logged in
+            # USER_ACTIVITY_PRESENCE: 0=PowerUserPresent, 1=PowerUserNotPresent, 2=PowerUserInactive
             if numeric is not None:
                 self._power_global_user_presence = numeric
 
@@ -517,8 +517,11 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
 
         display_off = self._power_console_display_state == 0
         display_on = self._power_console_display_state == 1
-        user_absent = self._power_global_user_presence == 0
-        user_present = self._power_global_user_presence != 0
+        user_present = self._power_global_user_presence == 0  # PowerUserPresent
+        user_absent = self._power_global_user_presence in (
+            1,
+            2,
+        )  # PowerUserNotPresent / PowerUserInactive
 
         if display_off and user_absent and not self._heuristic_suspend_active:
             self._heuristic_suspend_active = True
