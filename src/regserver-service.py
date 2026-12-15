@@ -61,15 +61,15 @@ GUID_ENERGY_SAVER_STATUS = "{e00958c0-c213-4ace-ac77-fecced2ee377}"
 # RegisterPowerSettingNotification fails with ERROR_INVALID_PARAMETER (87)
 # for Session-0 services on tested systems.
 POWER_SETTING_GUIDS = {
-    GUID_LOW_POWER_EPOCH.lower(): "low_power_epoch",
-    GUID_LOW_POWER_EPOCH_ALT.lower(): "low_power_epoch_alt",
-    GUID_CONSOLE_DISPLAY_STATE.lower(): "console_display_state",
-    GUID_MONITOR_POWER_ON.lower(): "monitor_power_on",
-    GUID_LIDSWITCH_STATE_CHANGE.lower(): "lidswitch_state_change",
-    GUID_ACDC_POWER_SOURCE.lower(): "acdc_power_source",
-    GUID_SYSTEM_AWAYMODE.lower(): "system_awaymode",
-    GUID_GLOBAL_USER_PRESENCE.lower(): "global_user_presence",
-    GUID_ENERGY_SAVER_STATUS.lower(): "energy_saver_status",
+    GUID_LOW_POWER_EPOCH.strip("{}").lower(): "low_power_epoch",
+    GUID_LOW_POWER_EPOCH_ALT.strip("{}").lower(): "low_power_epoch_alt",
+    GUID_CONSOLE_DISPLAY_STATE.strip("{}").lower(): "console_display_state",
+    GUID_MONITOR_POWER_ON.strip("{}").lower(): "monitor_power_on",
+    GUID_LIDSWITCH_STATE_CHANGE.strip("{}").lower(): "lidswitch_state_change",
+    GUID_ACDC_POWER_SOURCE.strip("{}").lower(): "acdc_power_source",
+    GUID_SYSTEM_AWAYMODE.strip("{}").lower(): "system_awaymode",
+    GUID_GLOBAL_USER_PRESENCE.strip("{}").lower(): "global_user_presence",
+    GUID_ENERGY_SAVER_STATUS.strip("{}").lower(): "energy_saver_status",
 }
 
 
