@@ -38,6 +38,7 @@ PBT_APMSUSPEND = 0x0004
 PBT_POWERSETTINGCHANGE = 0x8013
 DEVICE_NOTIFY_WINDOW_HANDLE = 0
 DEVICE_NOTIFY_SERVICE_HANDLE = 1
+DEVICE_NOTIFY_CALLBACK = 2
 SERVICE_CONTROL_POWEREVENT = 0x0000000D
 
 # https://learn.microsoft.com/windows-hardware/design/device-experiences/modern-standby
@@ -54,9 +55,11 @@ GUID_MONITOR_POWER_ON = "{02731015-4510-4526-99e6-e5a17ebd1aea}"
 GUID_LIDSWITCH_STATE_CHANGE = "{ba3e0f55-0f3d-4d11-b0c5-f7d6d7a3f6c2}"
 GUID_ACDC_POWER_SOURCE = "{5d3e9a59-e9d5-4b00-a6bd-ff34ff516548}"
 GUID_SYSTEM_AWAYMODE = "{98a7f580-01f7-48aa-9c0f-44352c29e5c0}"
-GUID_SESSION_USER_PRESENCE = "{3c0f4548-c03f-4c4d-b9f2-237ede686376}"
 GUID_GLOBAL_USER_PRESENCE = "{786e8a1d-b427-4344-9207-09e70bdcbea9}"
 GUID_ENERGY_SAVER_STATUS = "{e00958c0-c213-4ace-ac77-fecced2ee377}"
+# GUID_SESSION_USER_PRESENCE ({3c0f4548-...}) intentionally omitted:
+# RegisterPowerSettingNotification fails with ERROR_INVALID_PARAMETER (87)
+# for Session-0 services on tested systems.
 POWER_SETTING_GUIDS = {
     GUID_LOW_POWER_EPOCH.lower(): "low_power_epoch",
     GUID_LOW_POWER_EPOCH_ALT.lower(): "low_power_epoch_alt",
@@ -65,7 +68,6 @@ POWER_SETTING_GUIDS = {
     GUID_LIDSWITCH_STATE_CHANGE.lower(): "lidswitch_state_change",
     GUID_ACDC_POWER_SOURCE.lower(): "acdc_power_source",
     GUID_SYSTEM_AWAYMODE.lower(): "system_awaymode",
-    GUID_SESSION_USER_PRESENCE.lower(): "session_user_presence",
     GUID_GLOBAL_USER_PRESENCE.lower(): "global_user_presence",
     GUID_ENERGY_SAVER_STATUS.lower(): "energy_saver_status",
 }
@@ -87,6 +89,13 @@ class _POWERBROADCAST_SETTING(ctypes.Structure):
         ("Data", ctypes.c_ubyte * 1),
     ]
 
+
+class _DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS(ctypes.Structure):
+    _fields_ = [
+        ("Callback", ctypes.c_void_p),
+        ("Context", ctypes.c_void_p),
+    ]
+
 try:
     _USER32 = ctypes.WinDLL("user32", use_last_error=True)
     _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -99,6 +108,13 @@ try:
         wintypes.LPARAM,
     )
     LRESULT = wintypes.LPARAM
+    # ULONG CALLBACK DeviceNotifyCallbackRoutine(PVOID Context, ULONG Type, PVOID Setting)
+    _POWER_NOTIFY_CALLBACK = ctypes.WINFUNCTYPE(
+        wintypes.ULONG,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        ctypes.c_void_p,
+    )
 
     class _WNDCLASSW(ctypes.Structure):
         _fields_ = [
@@ -169,6 +185,8 @@ try:
         for name, restype, argtypes in (
             ("RegisterPowerSettingNotification", wintypes.HANDLE, [wintypes.HANDLE, ctypes.POINTER(_GUID), wintypes.DWORD]),
             ("UnregisterPowerSettingNotification", wintypes.BOOL, [wintypes.HANDLE]),
+            ("PowerRegisterSuspendResumeNotification", wintypes.DWORD, [wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]),
+            ("PowerUnregisterSuspendResumeNotification", wintypes.DWORD, [wintypes.HANDLE]),
         ):
             func = getattr(_POWRPROF, name, None)
             if func is not None:
@@ -180,6 +198,7 @@ except Exception:  # pragma: no cover - non-Windows import
     _KERNEL32 = None
     _POWRPROF = None
     _WNDPROCTYPE = None
+    _POWER_NOTIFY_CALLBACK = None
     _WNDCLASSW = None
 
 
@@ -208,6 +227,9 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         self._power_thread = None
         self._power_thread_id = None
         self._power_wndproc = None
+        self._power_callback_handle = None
+        self._power_callback_ref = None
+        self._power_callback_params = None
 
     def custom_hook(self, args):
         """Custom exception hook to handle exceptions that occured within threads."""
@@ -257,6 +279,23 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                 float(power_config.get("RESUME_GRACE_PERIOD", 300)),
                 source=source,
             )
+
+    def _power_callback_func(self, context, power_event, setting):
+        # Callback may run on a system thread: keep it fast and defensive.
+        try:
+            event_type = int(power_event)
+            servicemanager.LogInfoMsg(
+                f"Power callback received: type={event_type} (0x{event_type:x}), setting={int(setting) if setting else 0}, context={int(context) if context else 0}"
+            )
+            self._handle_power_event(event_type, "service_callback")
+        except Exception as exception:  # pylint: disable=broad-except
+            try:
+                servicemanager.LogErrorMsg(
+                    f"Error handling power callback: {exception!r}"
+                )
+            except Exception:
+                pass
+        return 0
 
     @staticmethod
     def _guid_to_string(guid):
@@ -494,6 +533,59 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                     f"Registered service power setting notification: {name} ({guid_str})"
                 )
 
+    def _register_power_callback_notifications(self):
+        """Register a suspend/resume callback (diagnostic/alternative path).
+
+        Uses PowerRegisterSuspendResumeNotification with
+        DEVICE_NOTIFY_CALLBACK. On some S0 systems this can fire when
+        PBT_APMSUSPEND / GUID_LOW_POWER_EPOCH do not.
+        """
+        if _POWRPROF is None or _POWER_NOTIFY_CALLBACK is None:
+            servicemanager.LogInfoMsg(
+                "Power callback notification not available on this platform"
+            )
+            return
+        register = getattr(_POWRPROF, "PowerRegisterSuspendResumeNotification", None)
+        if register is None:
+            servicemanager.LogInfoMsg(
+                "PowerRegisterSuspendResumeNotification not available"
+            )
+            return
+        if self._power_callback_handle:
+            return
+        try:
+            self._power_callback_ref = _POWER_NOTIFY_CALLBACK(self._power_callback_func)
+            params = _DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS()
+            params.Callback = ctypes.cast(self._power_callback_ref, ctypes.c_void_p)
+            params.Context = 0
+            self._power_callback_params = params
+            handle = wintypes.HANDLE()
+            status = register(
+                DEVICE_NOTIFY_CALLBACK,
+                ctypes.byref(params),
+                ctypes.byref(handle),
+            )
+            # Win32 error code (ERROR_SUCCESS == 0)
+            if int(status) != 0:
+                self._power_callback_handle = None
+                self._power_callback_ref = None
+                self._power_callback_params = None
+                servicemanager.LogErrorMsg(
+                    f"PowerRegisterSuspendResumeNotification callback failed: {int(status)}"
+                )
+                return
+            self._power_callback_handle = handle
+            servicemanager.LogInfoMsg(
+                "Registered power suspend/resume callback notification"
+            )
+        except Exception as exception:  # pylint: disable=broad-except
+            self._power_callback_handle = None
+            self._power_callback_ref = None
+            self._power_callback_params = None
+            servicemanager.LogErrorMsg(
+                f"PowerRegisterSuspendResumeNotification callback exception: {exception!r}"
+            )
+
     def _register_power_setting_notifications(self, hwnd):
         """Register for Modern Standby related power setting notifications on HWND."""
         register = getattr(_USER32, "RegisterPowerSettingNotification", None)
@@ -540,6 +632,7 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         if not power_config.get("SUSPEND_HANDLING", True):
             return
         self._register_service_power_setting_notifications()
+        self._register_power_callback_notifications()
         if os.name != "nt" or _USER32 is None or _WNDPROCTYPE is None:
             servicemanager.LogInfoMsg(
                 "Power notification window not available on this platform"
@@ -662,9 +755,11 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
 
     def _cleanup_power_notification_listener(self):
         handle = self._power_notify_handle
+        callback_handle = self._power_callback_handle
         setting_handles = list(self._power_setting_handles)
         hwnd = self._power_hwnd
         self._power_notify_handle = None
+        self._power_callback_handle = None
         self._power_setting_handles = []
         self._power_hwnd = None
         unregister_setting = getattr(_USER32, "UnregisterPowerSettingNotification", None)
@@ -676,6 +771,19 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                     "UnregisterPowerSettingNotification failed: "
                     f"{ctypes.get_last_error()}"
                 )
+        if callback_handle and _POWRPROF is not None:
+            unregister_callback = getattr(
+                _POWRPROF, "PowerUnregisterSuspendResumeNotification", None
+            )
+            if unregister_callback is not None:
+                status = unregister_callback(callback_handle)
+                if int(status) != 0:
+                    servicemanager.LogErrorMsg(
+                        f"PowerUnregisterSuspendResumeNotification failed: {int(status)}"
+                    )
+        # Keep callback objects alive until after unregister.
+        self._power_callback_ref = None
+        self._power_callback_params = None
         if handle:
             unregister = getattr(_USER32, "UnregisterSuspendResumeNotification", None)
             if unregister is not None and not unregister(handle):
