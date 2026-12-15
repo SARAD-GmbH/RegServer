@@ -530,7 +530,7 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                 f"(console_display_state={self._power_console_display_state}, "
                 f"global_user_presence={self._power_global_user_presence}, source={source})"
             )
-            begin_suspend(source=f"{source}:display_presence")
+            begin_suspend(source=f"{source}:display_presence", heuristic=True)
             return
 
         if self._heuristic_suspend_active and (display_on or user_present):

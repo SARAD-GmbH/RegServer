@@ -76,6 +76,7 @@ def _state_path() -> str:
 def _default_state() -> dict:
     return {
         "suspended": False,
+        "heuristic_suspend": False,
         "suspend_source": "",
         "suspend_since": 0.0,
         "grace_until": 0.0,
@@ -154,7 +155,7 @@ def _write_state(state: dict) -> None:
             pass
 
 
-def begin_suspend(source: str = "") -> None:
+def begin_suspend(source: str = "", heuristic: bool = False) -> None:
     """Record that the system is about to enter suspend/Modern Standby.
 
     The state is cleared only by an explicit resume notification (or by a
@@ -162,6 +163,8 @@ def begin_suspend(source: str = "") -> None:
 
     Args:
         source: A short description of where the notification came from.
+        heuristic: Mark this suspend as heuristic (display/user-presence based).
+            Heuristic suspends may only be cleared by a heuristic resume.
     """
     if not _power_config().get("SUSPEND_HANDLING", True):
         logger.info("Suspend handling disabled by configuration (%s)", source)
@@ -170,18 +173,37 @@ def begin_suspend(source: str = "") -> None:
     with _lock:
         state = _read_state()
         if state.get("suspended"):
+            current_heuristic = bool(state.get("heuristic_suspend", False))
+            if current_heuristic and not heuristic:
+                # Upgrade a heuristic suspend to a real/explicit one.
+                state["heuristic_suspend"] = False
+                state["suspend_source"] = source
+                state["suspend_since"] = state.get("suspend_since", now) or now
+                state["last_suspend_source"] = source
+                _write_state(state)
+                logger.info(
+                    "Upgrading heuristic suspend to explicit suspend (source=%s)",
+                    source,
+                )
+                return
             logger.debug(
-                "Suspend already active (current_source=%s, ignored_source=%s)",
+                "Suspend already active (current_source=%s, ignored_source=%s, heuristic=%s)",
                 state.get("suspend_source", ""),
                 source,
+                current_heuristic,
             )
             return
         state["suspended"] = True
+        state["heuristic_suspend"] = bool(heuristic)
         state["suspend_source"] = source
         state["suspend_since"] = now
         state["last_suspend_source"] = source
         _write_state(state)
-    logger.info("System suspend/protective mode activated (source=%s)", source)
+    logger.info(
+        "System suspend/protective mode activated (source=%s, heuristic=%s)",
+        source,
+        bool(heuristic),
+    )
 
 
 def end_suspend() -> None:
@@ -191,6 +213,7 @@ def end_suspend() -> None:
         if not state.get("suspended"):
             return
         state["suspended"] = False
+        state["heuristic_suspend"] = False
         state["suspend_source"] = ""
         state["suspend_since"] = 0.0
         _write_state(state)
@@ -216,7 +239,18 @@ def notify_resume(duration_s: float | None = None, source: str = "") -> None:
         state = _read_state()
         previous_source = state.get("suspend_source", "")
         was_suspended = bool(state.get("suspended"))
+        was_heuristic = bool(state.get("heuristic_suspend", False))
+        heuristic_resume = str(source).endswith(":display_presence")
+        if was_suspended and was_heuristic and not heuristic_resume:
+            logger.warning(
+                "Ignoring resume (source=%s) because suspend was detected heuristically "
+                "(suspend_source=%s); waiting for heuristic resume condition",
+                source,
+                previous_source,
+            )
+            return
         state["suspended"] = False
+        state["heuristic_suspend"] = False
         state["suspend_source"] = ""
         state["suspend_since"] = 0.0
         state["last_resume"] = now
@@ -228,10 +262,11 @@ def notify_resume(duration_s: float | None = None, source: str = "") -> None:
         _write_state(state)
     _resume_event.set()
     logger.info(
-        "System resume/protective mode cleared (source=%s, previous_suspend_source=%s, was_suspended=%s); suppressing emergency shutdown for %d s",
+        "System resume/protective mode cleared (source=%s, previous_suspend_source=%s, was_suspended=%s, heuristic=%s); suppressing emergency shutdown for %d s",
         source,
         previous_source,
         was_suspended,
+        was_heuristic,
         int(duration_s),
     )
 
