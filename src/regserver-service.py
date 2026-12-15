@@ -230,6 +230,9 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
         self._power_callback_handle = None
         self._power_callback_ref = None
         self._power_callback_params = None
+        self._power_console_display_state = None
+        self._power_global_user_presence = None
+        self._heuristic_suspend_active = False
 
     def custom_hook(self, args):
         """Custom exception hook to handle exceptions that occured within threads."""
@@ -482,10 +485,62 @@ class SaradRegistrationServer(win32serviceutil.ServiceFramework):
                 servicemanager.LogInfoMsg(
                     f"Unexpected {name} value: {value!r} (guid={guid})"
                 )
-        elif name == "console_display_state":
-            # Diagnostic only: display off happens in normal operation too.
+            return
+
+        numeric = None
+        if isinstance(value, int):
+            numeric = value
+        elif isinstance(value, str):
+            try:
+                numeric = int(value)
+            except Exception:
+                numeric = None
+
+        if name == "console_display_state":
             # 0=off, 1=on, 2=dimmed
-            pass
+            if numeric is not None:
+                self._power_console_display_state = numeric
+        elif name == "global_user_presence":
+            # 0 = no user present, non-zero = user present/logged in
+            if numeric is not None:
+                self._power_global_user_presence = numeric
+
+        if name not in ("console_display_state", "global_user_presence"):
+            return
+        if not power_config.get("HEURISTIC_SUSPEND_FROM_DISPLAY_PRESENCE", True):
+            return
+        if (
+            self._power_console_display_state is None
+            or self._power_global_user_presence is None
+        ):
+            return
+
+        display_off = self._power_console_display_state == 0
+        display_on = self._power_console_display_state == 1
+        user_absent = self._power_global_user_presence == 0
+        user_present = self._power_global_user_presence != 0
+
+        if display_off and user_absent and not self._heuristic_suspend_active:
+            self._heuristic_suspend_active = True
+            servicemanager.LogInfoMsg(
+                "Heuristic suspend condition met "
+                f"(console_display_state={self._power_console_display_state}, "
+                f"global_user_presence={self._power_global_user_presence}, source={source})"
+            )
+            begin_suspend(source=f"{source}:display_presence")
+            return
+
+        if self._heuristic_suspend_active and (display_on or user_present):
+            self._heuristic_suspend_active = False
+            servicemanager.LogInfoMsg(
+                "Heuristic resume condition met "
+                f"(console_display_state={self._power_console_display_state}, "
+                f"global_user_presence={self._power_global_user_presence}, source={source})"
+            )
+            notify_resume(
+                float(power_config.get("RESUME_GRACE_PERIOD", 300)),
+                source=f"{source}:display_presence",
+            )
 
     def _register_service_power_setting_notifications(self):
         """Register GUID power settings with the SCM service handle.

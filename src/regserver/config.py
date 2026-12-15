@@ -682,6 +682,7 @@ DEFAULT_RESUME_GRACE_PERIOD = 300  # seconds
 DEFAULT_RESUME_DETECTION_THRESHOLD = 60  # seconds
 DEFAULT_RESUME_RECOVERY = True
 DEFAULT_SUSPEND_HANDLING = True
+DEFAULT_HEURISTIC_SUSPEND_FROM_DISPLAY_PRESENCE = True
 power_config = {
     "RESUME_GRACE_PERIOD": int(
         cust_dict.get("power", {}).get(
@@ -698,5 +699,11 @@ power_config = {
     ),
     "SUSPEND_HANDLING": bool(
         cust_dict.get("power", {}).get("suspend_handling", DEFAULT_SUSPEND_HANDLING)
+    ),
+    "HEURISTIC_SUSPEND_FROM_DISPLAY_PRESENCE": bool(
+        cust_dict.get("power", {}).get(
+            "heuristic_suspend_from_display_presence",
+            DEFAULT_HEURISTIC_SUSPEND_FROM_DISPLAY_PRESENCE,
+        )
     ),
 }

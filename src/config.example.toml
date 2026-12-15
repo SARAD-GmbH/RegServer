@@ -612,3 +612,13 @@
 ## notifications restart them. Disable only for debugging.
 ### Default: true
 #suspend_handling = true
+
+### Key: heuristic_suspend_from_display_presence
+## UNSAFE/HEURISTIC: If true, console_display_state==0 (display off) AND
+## global_user_presence==0 (no user present) is interpreted as a suspend signal.
+## Resume signal for this heuristic: console_display_state==1 OR
+## global_user_presence!=0 (user logged in/present).
+## Fallback for systems that do not deliver Low-Power-Epoch / PBT_APMSUSPEND events.
+## May cause false positives (e.g. display off without suspend); set to false if needed.
+### Default: true
+#heuristic_suspend_from_display_presence = true
