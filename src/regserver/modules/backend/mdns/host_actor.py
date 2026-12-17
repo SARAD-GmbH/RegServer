@@ -251,6 +251,7 @@ class HostActor(BaseActor):
         # pylint: disable=invalid-name
         """Handle host resume."""
         logger.info("%s for %s from %s", msg, self.my_id, sender)
+        self._scan()
 
     def _ping(self):
         if (not self.ping_thread.is_alive()) and (not self.scan_thread.is_alive()):

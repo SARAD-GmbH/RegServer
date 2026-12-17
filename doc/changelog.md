@@ -1,5 +1,5 @@
 # RegServer 2.5.18
-Date: Wed, 9 October 2026 10:20:00 +0200
+Date: Wed, 16 October 2026 10:20:00 +0200
 
 ## Fixed bugs
 - Modern Suspend (S0 Low Power Idle) should now be handled by in-place
