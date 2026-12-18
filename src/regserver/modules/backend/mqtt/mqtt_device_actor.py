@@ -131,7 +131,7 @@ class MqttDeviceActor(DeviceBaseActor):
             MqttPublishMsg(
                 topic=self.allowed_sys_topics["CMD"],
                 payload=bytes([self.cmd_id]) + data,
-                qos=self.qos,
+                qos=0,  # everything else would create unneeded overhead
                 retain=False,
             ),
         )
